@@ -1,0 +1,423 @@
+"""Structural transcript, gene, exon, and junction catalog."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Iterable, Literal
+
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+
+from .events import EVENT_TYPES
+
+_GENE_STRUCT_COLS: tuple[str, ...] = (
+    "chrom", "start", "end", "strand", "biotype", "name",
+)
+_TX_STRUCT_COLS: tuple[str, ...] = (
+    "gene_id", "chrom", "start", "end", "strand",
+    "biotype", "length", "name", "novel", "id_base", "support_level",
+)
+_EXON_STRUCT_COLS: tuple[str, ...] = (
+    "tx_id", "exon_number", "chrom", "start", "end", "strand",
+)
+_JUNC_STRUCT_COLS: tuple[str, ...] = (
+    "chrom", "start", "end", "strand",
+    "motif", "canonical", "novel",
+    "gene_id", "gene_ids_all", "donor_site", "acceptor_site",
+)
+_CDS_STRUCT_COLS: tuple[str, ...] = (
+    "tx_id", "chrom", "start", "end", "strand", "frame",
+)
+_UTR_STRUCT_COLS: tuple[str, ...] = (
+    "tx_id", "side", "chrom", "start", "end",
+)
+_EVENT_STRUCT_COLS: tuple[str, ...] = (
+    "event_type", "gene_id", "alt_region", "strand",
+    "inclusion_junctions", "exclusion_junctions",
+)
+
+
+class TranscriptCatalog:
+    """Structural catalog for long-read transcriptomics.
+
+    Parameters
+    ----------
+    genes
+        Indexed by ``gene_id``.
+    transcripts
+        Indexed by ``tx_id``. Must have a ``gene_id`` column.
+    exons
+        Long-form table; one row per exon.
+    junctions
+        Indexed by ``junction_id`` (``chrom:start-end:strand``).
+    tx2junctions
+        Boolean CSR of shape ``(n_transcripts, n_junctions)``. Row order
+        matches ``transcripts.index``; column order matches
+        ``junctions.index``.
+    cds, utr
+        Optional long-form tables with CDS / UTR coordinates per
+        transcript.
+    events
+        Optional table populated by :meth:`detect_events`.
+
+    Raises
+    ------
+    TypeError
+        ``tx2junctions`` is not a scipy.sparse matrix.
+    ValueError
+        ``tx2junctions`` shape inconsistent with the transcript /
+        junction tables, or ``transcripts.gene_id`` references unknown
+        gene IDs.
+    """
+
+    def __init__(
+        self,
+        *,
+        genes: pd.DataFrame,
+        transcripts: pd.DataFrame,
+        exons: pd.DataFrame,
+        junctions: pd.DataFrame,
+        tx2junctions: sp.csr_matrix,
+        cds: pd.DataFrame | None = None,
+        utr: pd.DataFrame | None = None,
+        events: pd.DataFrame | None = None,
+    ) -> None:
+        self.genes = genes
+        self.transcripts = transcripts
+        self.exons = exons
+        self.junctions = junctions
+        self.tx2junctions = tx2junctions
+        self.cds = cds
+        self.utr = utr
+        self.events = events
+        self._validate()
+
+    def _validate(self) -> None:
+        n_tx = len(self.transcripts)
+        n_jc = len(self.junctions)
+
+        if not sp.issparse(self.tx2junctions):
+            raise TypeError(
+                "tx2junctions must be a scipy.sparse matrix, got "
+                f"{type(self.tx2junctions).__name__}."
+            )
+        if self.tx2junctions.shape != (n_tx, n_jc):
+            raise ValueError(
+                f"tx2junctions shape {self.tx2junctions.shape} does not "
+                f"match (n_transcripts={n_tx}, n_junctions={n_jc})."
+            )
+
+        if "gene_id" not in self.transcripts.columns:
+            raise ValueError("transcripts must have a 'gene_id' column.")
+        missing_genes = set(self.transcripts["gene_id"]) - set(self.genes.index)
+        if missing_genes:
+            sample = sorted(missing_genes)[:3]
+            raise ValueError(
+                f"{len(missing_genes)} gene_id(s) in transcripts not "
+                f"present in genes table (e.g. {sample!r})."
+            )
+
+    @classmethod
+    def from_gtf(cls, path: str | Path) -> "TranscriptCatalog":
+        """Build a catalog from a GTF / GFF file (gzipped accepted).
+
+        Raises
+        ------
+        FileNotFoundError
+            ``path`` does not exist.
+        ValueError
+            The file is malformed or lacks required attributes.
+        """
+        from .gtf import parse_gtf
+
+        tables = parse_gtf(path)
+        return cls(
+            genes=tables["genes"],
+            transcripts=tables["transcripts"],
+            exons=tables["exons"],
+            junctions=tables["junctions"],
+            tx2junctions=tables["tx2junctions"],
+            cds=tables["cds"],
+            utr=tables["utr"],
+        )
+
+    def detect_events(
+        self,
+        types: Iterable[str] = EVENT_TYPES,
+        *,
+        min_transcripts_per_gene: int = 2,
+    ) -> pd.DataFrame:
+        """Detect local splicing events and store them in :attr:`events`.
+
+        Re-running overwrites the previous events table.
+        """
+        from .events import detect_events as _detect
+
+        self.events = _detect(
+            self.transcripts,
+            self.exons,
+            self.junctions,
+            types=types,
+            min_transcripts_per_gene=min_transcripts_per_gene,
+        )
+        return self.events
+
+    def build_splice_graph(
+        self,
+        gene_id: str,
+        *,
+        include_termini: bool = True,
+        max_paths_per_bubble: int = 8,
+    ):
+        """Build a per-gene splice graph.
+
+        See :func:`lrdata._core.splice_graph.build_splice_graph`.
+        """
+        from .splice_graph import build_splice_graph as _impl
+
+        return _impl(
+            self, gene_id,
+            include_termini=include_termini,
+            max_paths_per_bubble=max_paths_per_bubble,
+        )
+
+    def get_exons(self, tx_id: str) -> pd.DataFrame:
+        """All exons of a given transcript, ordered by ``exon_number``."""
+        if tx_id not in self.transcripts.index:
+            raise KeyError(f"{tx_id!r} not in transcripts.")
+        out = self.exons[self.exons["tx_id"] == tx_id]
+        if "exon_number" in out.columns:
+            out = out.sort_values("exon_number")
+        return out
+
+    def get_cds(self, tx_id: str) -> pd.DataFrame:
+        """CDS regions of a transcript. Empty DataFrame if no CDS table."""
+        if self.cds is None:
+            return pd.DataFrame()
+        return self.cds[self.cds["tx_id"] == tx_id]
+
+    def get_utr(
+        self,
+        tx_id: str,
+        side: Literal["5p", "3p"] | None = None,
+    ) -> pd.DataFrame:
+        """UTR regions of a transcript, optionally filtered by side."""
+        if self.utr is None:
+            return pd.DataFrame()
+        out = self.utr[self.utr["tx_id"] == tx_id]
+        if side is not None:
+            out = out[out["side"] == side]
+        return out
+
+    def get_junctions(self, tx_id: str) -> list[str]:
+        """All junction IDs used by a given transcript."""
+        if tx_id not in self.transcripts.index:
+            raise KeyError(f"{tx_id!r} not in transcripts.")
+        idx = self.transcripts.index.get_loc(tx_id)
+        col_indices = self.tx2junctions[idx].nonzero()[1]
+        return list(self.junctions.index[col_indices])
+
+    def txs_containing(self, junction_id: str) -> list[str]:
+        """All transcript IDs that use a given junction."""
+        if junction_id not in self.junctions.index:
+            raise KeyError(f"{junction_id!r} not in junctions.")
+        idx = self.junctions.index.get_loc(junction_id)
+        row_indices = self.tx2junctions[:, idx].nonzero()[0]
+        return list(self.transcripts.index[row_indices])
+
+    def register(self, tx_id: str, data=None) -> dict:
+        """Cache or fetch parsed transcript geometry on the catalog.
+
+        Plotting loops call this with ``tx_id`` only, to fetch a memoized
+        geometry record (exons, CDS, UTR coords + mRNA length). The first
+        call for a given ``tx_id`` builds the record from the catalog
+        tables and stores it; subsequent calls return it directly.
+
+        Raises
+        ------
+        KeyError
+            ``tx_id`` not in ``self.transcripts.index``.
+        ValueError
+            ``tx_id`` is registered but has no exons in
+            ``self.exons``.
+        """
+        if tx_id not in self.transcripts.index:
+            raise KeyError(f"transcript {tx_id!r} not in catalog.")
+        if not hasattr(self, "_register_cache"):
+            self._register_cache: dict[str, dict] = {}
+        if data is not None:
+            self._register_cache[tx_id] = data
+            return data
+        if tx_id in self._register_cache:
+            return self._register_cache[tx_id]
+        ex = self.exons[self.exons["tx_id"] == tx_id].sort_values("start")
+        if ex.empty:
+            raise ValueError(
+                f"register: transcript {tx_id!r} has no exons in "
+                f"catalog.exons."
+            )
+        cds = (
+            self.cds[self.cds["tx_id"] == tx_id]
+            if self.cds is not None
+            else pd.DataFrame()
+        )
+        utr = (
+            self.utr[self.utr["tx_id"] == tx_id]
+            if self.utr is not None
+            else pd.DataFrame()
+        )
+        record = {
+            "exons": ex,
+            "cds": cds,
+            "utr": utr,
+            "strand": str(ex.iloc[0]["strand"]),
+            "chrom": str(ex.iloc[0]["chrom"]),
+            "mrna_len": int((ex["end"] - ex["start"] + 1).sum()),
+        }
+        self._register_cache[tx_id] = record
+        return record
+
+    def clear_register(self) -> None:
+        """Drop the transcript-geometry cache. Useful when the catalog mutates."""
+        if hasattr(self, "_register_cache"):
+            self._register_cache.clear()
+
+    def fingerprint(self) -> str:
+        """Return a deterministic SHA256 hex digest of catalog state.
+
+        The hash covers, in this order:
+
+        - the genes / transcripts / exons / junctions / cds / utr /
+          events tables (absent tables are explicitly marked);
+        - per table, the index dtype, name, and values;
+        - per table, structural columns first (in the order declared
+          above), then any remaining columns sorted alphabetically;
+        - the ``tx2junctions`` sparse matrix as shape + indices +
+          indptr + data.
+
+        The hash is stable across Python processes and pandas /
+        scipy minor versions because we never feed pickled / native
+        binary objects to the hasher — only canonical text + bytes
+        derived from per-element Python values.
+        """
+        h = hashlib.sha256()
+        h.update(b"lrdata-catalog:v1\n")
+
+        tables: list[tuple[str, pd.DataFrame | None, tuple[str, ...]]] = [
+            ("genes", self.genes, _GENE_STRUCT_COLS),
+            ("transcripts", self.transcripts, _TX_STRUCT_COLS),
+            ("exons", self.exons, _EXON_STRUCT_COLS),
+            ("junctions", self.junctions, _JUNC_STRUCT_COLS),
+            ("cds", self.cds, _CDS_STRUCT_COLS),
+            ("utr", self.utr, _UTR_STRUCT_COLS),
+            ("events", self.events, _EVENT_STRUCT_COLS),
+        ]
+        for name, df, struct_cols in tables:
+            h.update(b"\n--TABLE:")
+            h.update(name.encode())
+            h.update(b"--\n")
+            if df is None:
+                h.update(b"absent\n")
+                continue
+            h.update(f"shape={df.shape[0]}x{df.shape[1]}\n".encode())
+            _hash_index(h, df.index)
+            present_struct = [c for c in struct_cols if c in df.columns]
+            remaining = sorted(
+                str(c) for c in df.columns if c not in struct_cols
+            )
+            for col in (*present_struct, *remaining):
+                _hash_column(h, col, df[col])
+
+        h.update(b"\n--TX2JUNCTIONS--\n")
+        m = self.tx2junctions
+        h.update(f"shape={m.shape[0]}x{m.shape[1]}\n".encode())
+        h.update(m.indices.astype(np.int64, copy=False).tobytes())
+        h.update(m.indptr.astype(np.int64, copy=False).tobytes())
+        h.update(np.asarray(m.data, dtype=np.uint8).tobytes())
+
+        return h.hexdigest()
+
+    def copy(self) -> "TranscriptCatalog":
+        """Return an independent deep copy.
+
+        All seven DataFrames and the CSR matrix are deep-copied; the
+        geometry register cache is dropped (it can be rebuilt lazily
+        from the new tables).
+        """
+        return type(self)(
+            genes=self.genes.copy(deep=True),
+            transcripts=self.transcripts.copy(deep=True),
+            exons=self.exons.copy(deep=True),
+            junctions=self.junctions.copy(deep=True),
+            tx2junctions=self.tx2junctions.copy(),
+            cds=None if self.cds is None else self.cds.copy(deep=True),
+            utr=None if self.utr is None else self.utr.copy(deep=True),
+            events=None if self.events is None else self.events.copy(deep=True),
+        )
+
+    def __repr__(self) -> str:
+        lines = [
+            "TranscriptCatalog: "
+            f"{len(self.genes):,} genes, "
+            f"{len(self.transcripts):,} transcripts, "
+            f"{len(self.junctions):,} junctions",
+        ]
+        lines.append(f"  cds: {'present' if self.cds is not None else 'absent'}")
+        lines.append(f"  utr: {'present' if self.utr is not None else 'absent'}")
+        if self.events is None:
+            lines.append("  events: absent")
+        else:
+            lines.append(f"  events: detected ({len(self.events):,})")
+        return "\n".join(lines)
+
+
+def _hash_index(h: "hashlib._Hash", index: pd.Index) -> None:
+    h.update(b"INDEX:name=")
+    h.update(str(index.name).encode())
+    h.update(b" dtype=")
+    h.update(str(index.dtype).encode())
+    h.update(b"\n")
+    for v in index.to_list():
+        h.update(_encode_value(v))
+        h.update(b"\x00")
+
+
+def _hash_column(h: "hashlib._Hash", name: str, series: pd.Series) -> None:
+    h.update(b"COL:")
+    h.update(str(name).encode())
+    h.update(b" dtype=")
+    h.update(str(series.dtype).encode())
+    h.update(b"\n")
+    for v in series.to_list():
+        h.update(_encode_value(v))
+        h.update(b"\x00")
+
+def _encode_value(v) -> bytes:
+    """Canonical byte encoding of a Python scalar / list / None / NaN.
+
+    ``Series.to_list()`` and ``Index.to_list()`` normalize numpy
+    scalars to Python scalars before this function sees them, so the
+    isinstance ladder below is exhaustive for the catalog dtypes we
+    accept (int, float, bool, str, None, lists from object-dtype
+    columns).
+    """
+    if v is None:
+        return b"N\x01"
+    if isinstance(v, float):
+        if v != v:
+            return b"NAN\x01"
+        return b"F\x01" + repr(v).encode()
+    if isinstance(v, bool):
+        return b"B\x01" + (b"1" if v else b"0")
+    if isinstance(v, int):
+        return b"I\x01" + str(v).encode()
+    if isinstance(v, (list, tuple)):
+        return b"L\x01" + json.dumps(
+            list(v), sort_keys=False, default=str
+        ).encode()
+    if isinstance(v, (bytes, bytearray)):
+        return b"X\x01" + bytes(v)
+    return b"S\x01" + str(v).encode()

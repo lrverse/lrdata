@@ -1,0 +1,125 @@
+"""Shared fixtures for the lrdata test suite."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+import scipy.sparse as sp
+from anndata import AnnData
+
+from lrdata import LongData, TranscriptCatalog
+
+
+@pytest.fixture
+def cell_names():
+    return [f"c{i}" for i in range(6)]
+
+
+@pytest.fixture
+def gene_adata(cell_names):
+    return AnnData(
+        X=sp.csr_matrix(np.eye(len(cell_names), 4)),
+        obs=pd.DataFrame(index=cell_names),
+        var=pd.DataFrame(index=[f"g{j}" for j in range(4)]),
+    )
+
+
+@pytest.fixture
+def transcript_adata(cell_names):
+    return AnnData(
+        X=sp.csr_matrix(np.eye(len(cell_names), 5)),
+        obs=pd.DataFrame(index=cell_names),
+        var=pd.DataFrame(index=[f"t{j}" for j in range(5)]),
+    )
+
+
+@pytest.fixture
+def junction_adata(cell_names):
+    return AnnData(
+        X=sp.csr_matrix(np.ones((len(cell_names), 2))),
+        obs=pd.DataFrame(index=cell_names),
+        var=pd.DataFrame(index=[f"j{j}" for j in range(2)]),
+    )
+
+
+@pytest.fixture
+def ldata(gene_adata, transcript_adata):
+    return LongData({"gene": gene_adata, "transcript": transcript_adata})
+
+
+@pytest.fixture
+def minimal_catalog():
+    """Catalog with 1 gene, 2 transcripts (single SE configuration)."""
+    genes = pd.DataFrame(
+        [{
+            "chrom": "chr1", "start": 100, "end": 800,
+            "strand": "+", "biotype": "", "name": "G1",
+        }],
+        index=pd.Index(["gene1"], name="gene_id"),
+    )
+    transcripts = pd.DataFrame(
+        [
+            {
+                "gene_id": "gene1", "chrom": "chr1", "start": 100, "end": 800,
+                "strand": "+", "biotype": "", "length": 701, "name": "",
+                "novel": False, "id_base": "tx1", "support_level": "",
+            },
+            {
+                "gene_id": "gene1", "chrom": "chr1", "start": 100, "end": 800,
+                "strand": "+", "biotype": "", "length": 401, "name": "",
+                "novel": False, "id_base": "tx2", "support_level": "",
+            },
+        ],
+        index=pd.Index(["tx1", "tx2"], name="tx_id"),
+    )
+    # tx1: exon1 [100-200], exon2 [400-500], exon3 [700-800] — SE include
+    # tx2: exon1 [100-200], exon3 [700-800] — SE exclude
+    exons = pd.DataFrame([
+        {"tx_id": "tx1", "exon_number": 1, "chrom": "chr1",
+         "start": 100, "end": 200, "strand": "+"},
+        {"tx_id": "tx1", "exon_number": 2, "chrom": "chr1",
+         "start": 400, "end": 500, "strand": "+"},
+        {"tx_id": "tx1", "exon_number": 3, "chrom": "chr1",
+         "start": 700, "end": 800, "strand": "+"},
+        {"tx_id": "tx2", "exon_number": 1, "chrom": "chr1",
+         "start": 100, "end": 200, "strand": "+"},
+        {"tx_id": "tx2", "exon_number": 2, "chrom": "chr1",
+         "start": 700, "end": 800, "strand": "+"},
+    ])
+    # Junctions: tx1 has [201-399] and [501-699]; tx2 has [201-699]
+    j_data = [
+        {"chrom": "chr1", "start": 201, "end": 399, "strand": "+",
+         "motif": "unknown", "canonical": False, "novel": False,
+         "gene_id": "gene1", "gene_ids_all": "gene1",
+         "donor_site": 201, "acceptor_site": 399},
+        {"chrom": "chr1", "start": 501, "end": 699, "strand": "+",
+         "motif": "unknown", "canonical": False, "novel": False,
+         "gene_id": "gene1", "gene_ids_all": "gene1",
+         "donor_site": 501, "acceptor_site": 699},
+        {"chrom": "chr1", "start": 201, "end": 699, "strand": "+",
+         "motif": "unknown", "canonical": False, "novel": False,
+         "gene_id": "gene1", "gene_ids_all": "gene1",
+         "donor_site": 201, "acceptor_site": 699},
+    ]
+    junctions = pd.DataFrame(
+        j_data,
+        index=pd.Index(
+            ["chr1:201-399:+", "chr1:501-699:+", "chr1:201-699:+"],
+            name="junction_id",
+        ),
+    )
+    # tx1 uses j0 + j1; tx2 uses j2.
+    tx2junctions = sp.csr_matrix(
+        np.array([
+            [True, True, False],
+            [False, False, True],
+        ])
+    )
+    return TranscriptCatalog(
+        genes=genes,
+        transcripts=transcripts,
+        exons=exons,
+        junctions=junctions,
+        tx2junctions=tx2junctions,
+    )

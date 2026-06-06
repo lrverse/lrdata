@@ -52,9 +52,22 @@ class GenomicMapper:
         ``genomic_start`` is inclusive, ``genomic_end`` is exclusive
         (half-open intervals, BED convention). Spans must be in strict
         increasing order and must not overlap.
+    intron_mode
+        How intron spans are compressed (only spans of kind ``"intron"``
+        with genomic length ``>= intron_min`` are affected):
+
+        * ``"scale"`` (default) — *multiplicative*: display length =
+          ``length * intron_scale`` (the historic behaviour).
+        * ``"clamp"`` — *absolute*: display length =
+          ``min(length, target_gap_width)`` (ggtranscript
+          ``shorten_gaps``-style; never *enlarges* a gap).
     intron_scale
-        Multiplier applied to intron length when computing display
-        length. ``0.15`` = compress to 15% of original (default).
+        Multiplier applied to intron length when ``intron_mode="scale"``.
+        ``0.15`` = compress to 15% of original (default).
+    target_gap_width
+        The display width every compressible intron is clamped to when
+        ``intron_mode="clamp"`` (in display units, which equal genomic bp
+        for unscaled exons). Default ``100``.
     intron_min
         Introns shorter than this (in genomic bp) are NOT compressed.
     exon_scale
@@ -73,7 +86,9 @@ class GenomicMapper:
         self,
         spans: Sequence[tuple[int, int, Kind]],
         *,
+        intron_mode: Literal["scale", "clamp"] = "scale",
         intron_scale: float = 0.15,
+        target_gap_width: int = 100,
         intron_min: int = 20,
         exon_scale: float | Literal["none"] = 1.0,
         collapse_introns: bool = True,
@@ -82,6 +97,11 @@ class GenomicMapper:
             raise ValueError(
                 "GenomicMapper: spans is empty. Pass at least one "
                 "(start, end, kind) triple."
+            )
+        if intron_mode not in ("scale", "clamp"):
+            raise ValueError(
+                f"GenomicMapper: intron_mode must be 'scale' or 'clamp' "
+                f"(got {intron_mode!r})."
             )
         if exon_scale == "none":
             exon_scale_f = 1.0
@@ -95,12 +115,19 @@ class GenomicMapper:
             raise ValueError(
                 f"GenomicMapper: intron_scale must be ≥ 0 (got {intron_scale!r})."
             )
+        if target_gap_width < 0:
+            raise ValueError(
+                f"GenomicMapper: target_gap_width must be ≥ 0 "
+                f"(got {target_gap_width!r})."
+            )
         if intron_min < 0:
             raise ValueError(
                 f"GenomicMapper: intron_min must be ≥ 0 (got {intron_min!r})."
             )
 
+        self._intron_mode = intron_mode
         self._intron_scale = intron_scale
+        self._target_gap_width = int(target_gap_width)
         self._intron_min = intron_min
         self._exon_scale = exon_scale_f
         self._collapse_introns = collapse_introns
@@ -131,7 +158,11 @@ class GenomicMapper:
             else:
                 if not self._collapse_introns or length < self._intron_min:
                     disp_len = float(length)
-                else:
+                elif self._intron_mode == "clamp":
+                    # ggtranscript shorten_gaps: reduce the gap to a fixed
+                    # width, but never enlarge it.
+                    disp_len = float(min(length, self._target_gap_width))
+                else:  # "scale"
                     disp_len = length * self._intron_scale
             compiled.append(
                 GenomicSpan(
@@ -172,8 +203,16 @@ class GenomicMapper:
         return (int(self._g_starts[0]), int(self._g_ends[-1]))
 
     @property
+    def intron_mode(self) -> str:
+        return self._intron_mode
+
+    @property
     def intron_scale(self) -> float:
         return self._intron_scale
+
+    @property
+    def target_gap_width(self) -> int:
+        return self._target_gap_width
 
     @property
     def exon_scale(self) -> float:
@@ -232,7 +271,9 @@ class GenomicMapper:
         cls,
         exons: Iterable[tuple[int, int]],
         *,
+        intron_mode: Literal["scale", "clamp"] = "scale",
         intron_scale: float = 0.15,
+        target_gap_width: int = 100,
         intron_min: int = 20,
         exon_scale: float | Literal["none"] = 1.0,
         collapse_introns: bool = True,
@@ -262,7 +303,9 @@ class GenomicMapper:
             prev_end = ge
         return cls(
             spans,
+            intron_mode=intron_mode,
             intron_scale=intron_scale,
+            target_gap_width=target_gap_width,
             intron_min=intron_min,
             exon_scale=exon_scale,
             collapse_introns=collapse_introns,
@@ -274,7 +317,9 @@ class GenomicMapper:
         catalog,
         gene_id: str,
         *,
+        intron_mode: Literal["scale", "clamp"] = "scale",
         intron_scale: float = 0.15,
+        target_gap_width: int = 100,
         intron_min: int = 20,
         exon_scale: float | Literal["none"] = 1.0,
         collapse_introns: bool = True,
@@ -332,7 +377,9 @@ class GenomicMapper:
             intervals = merged
         return cls.from_intervals(
             intervals,
+            intron_mode=intron_mode,
             intron_scale=intron_scale,
+            target_gap_width=target_gap_width,
             intron_min=intron_min,
             exon_scale=exon_scale,
             collapse_introns=collapse_introns,
@@ -350,10 +397,14 @@ class GenomicMapper:
         n_intron = sum(1 for s in self._spans if s.kind == "intron")
         g0, g1 = self.genomic_extent
         d0, d1 = self.display_extent
+        if self._intron_mode == "clamp":
+            comp = f"clamp(target_gap_width={self._target_gap_width})"
+        else:
+            comp = f"scale(intron_scale={self._intron_scale})"
         return (
             f"<GenomicMapper genomic={g0}-{g1} ({g1-g0:,} bp) → "
             f"display=0-{d1:.0f} ({n_exon} exons, {n_intron} introns, "
-            f"intron_scale={self._intron_scale})>"
+            f"{comp})>"
         )
 
 

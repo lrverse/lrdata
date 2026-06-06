@@ -204,13 +204,82 @@ class TranscriptCatalog:
         tx_id: str,
         side: Literal["5p", "3p"] | None = None,
     ) -> pd.DataFrame:
-        """UTR regions of a transcript, optionally filtered by side."""
-        if self.utr is None:
-            return pd.DataFrame()
-        out = self.utr[self.utr["tx_id"] == tx_id]
+        """UTR regions of a transcript, optionally filtered by side.
+
+        When the catalog carries an explicit ``utr`` table it is used
+        directly. When it does not (e.g. a GTF that annotated CDS but no
+        ``UTR``/``five_prime_utr`` features), the UTRs are *derived* as
+        the exonic regions outside the CDS — ``exon ∖ cds`` — which is
+        the structural definition of a UTR (ggtranscript ``add_utr`` uses
+        the same ``GenomicRanges::setdiff(exons, cds)``). Derivation is a
+        property of the structure, so it belongs here in the catalog
+        rather than being re-computed by every figure that needs UTRs.
+
+        Returns an empty frame only when neither an explicit table nor a
+        CDS (needed to derive) is available.
+        """
+        if self.utr is not None:
+            out = self.utr[self.utr["tx_id"] == tx_id]
+        else:
+            out = self._derive_utr(tx_id)
         if side is not None:
             out = out[out["side"] == side]
         return out
+
+    def _derive_utr(self, tx_id: str) -> pd.DataFrame:
+        """Derive UTR rows as ``exon ∖ cds`` for one transcript.
+
+        Empty when the transcript has no CDS (UTR is defined relative to
+        the CDS). Sides are assigned by strand: the piece upstream of the
+        CDS is the 5′ UTR, downstream is the 3′ UTR.
+
+        Raises
+        ------
+        ValueError
+            A CDS base falls outside the transcript's exons (an
+            exon/CDS inconsistency that would silently corrupt the
+            subtraction).
+        """
+        exons = self.get_exons(tx_id)
+        cds = self.get_cds(tx_id)
+        if exons.empty or cds.empty:
+            return pd.DataFrame(columns=list(_UTR_STRUCT_COLS))
+
+        exon_iv = list(
+            zip(exons["start"].astype(int), exons["end"].astype(int))
+        )
+        cds_iv = list(zip(cds["start"].astype(int), cds["end"].astype(int)))
+
+        # fail loud on exon/CDS inconsistency: every CDS base must be exonic
+        leftover = _subtract_inclusive(cds_iv, exon_iv)
+        if leftover:
+            raise ValueError(
+                f"_derive_utr: transcript {tx_id!r} has CDS bases outside "
+                f"its exons (e.g. {leftover[0]!r}); the exon/CDS annotation "
+                f"is inconsistent."
+            )
+
+        utr_iv = _subtract_inclusive(exon_iv, cds_iv)
+        if not utr_iv:
+            return pd.DataFrame(columns=list(_UTR_STRUCT_COLS))
+
+        cds_min = min(s for s, _ in cds_iv)
+        cds_max = max(e for _, e in cds_iv)
+        strand = str(exons["strand"].iloc[0])
+        chrom = exons["chrom"].iloc[0] if "chrom" in exons.columns else None
+
+        rows = []
+        for s, e in utr_iv:
+            upstream = e < cds_min  # entirely 5′-genomic of the CDS span
+            if strand == "-":
+                side = "3p" if upstream else "5p"
+            else:  # "+" (and treat unknown/"." as +)
+                side = "5p" if upstream else "3p"
+            rows.append(
+                {"tx_id": tx_id, "side": side, "chrom": chrom,
+                 "start": s, "end": e}
+            )
+        return pd.DataFrame(rows, columns=list(_UTR_STRUCT_COLS))
 
     def get_junctions(self, tx_id: str) -> list[str]:
         """All junction IDs used by a given transcript."""
@@ -372,6 +441,38 @@ class TranscriptCatalog:
         else:
             lines.append(f"  events: detected ({len(self.events):,})")
         return "\n".join(lines)
+
+
+def _subtract_inclusive(
+    a: list[tuple[int, int]],
+    b: list[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Interval set difference ``A ∖ B`` on 1-based **inclusive** intervals.
+
+    Returns the sub-intervals of ``A`` not covered by any interval of
+    ``B`` (the genomic-coordinate convention used throughout the catalog:
+    ``start``/``end`` inclusive). This is the integer-coordinate analogue
+    of ``GenomicRanges::setdiff`` used by ggtranscript ``add_utr``.
+    """
+    if not a:
+        return []
+    b_sorted = sorted((int(s), int(e)) for s, e in b)
+    out: list[tuple[int, int]] = []
+    for es, ee in sorted((int(s), int(e)) for s, e in a):
+        cur = es
+        for cs, ce in b_sorted:
+            if ce < cur:
+                continue
+            if cs > ee:
+                break
+            if cs > cur:
+                out.append((cur, min(cs - 1, ee)))
+            cur = max(cur, ce + 1)
+            if cur > ee:
+                break
+        if cur <= ee:
+            out.append((cur, ee))
+    return out
 
 
 def _hash_index(h: "hashlib._Hash", index: pd.Index) -> None:

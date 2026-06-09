@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 380" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <text x="20" y="28" font-size="21" font-weight="700" fill="#2D3748">The seven local splicing-event types</text>
+  <text x="20" y="48" font-size="12" fill="#6B7280">blue = shared exon &#183; amber = the alternative element &#183; arc = junction (intron)</text>
+
+  <!-- ============ ROW 1 ============ -->
+
+  <!-- SE -->
+  <text x="20" y="86" font-size="14" font-weight="700" fill="#3B6FB6">SE</text>
+  <text x="46" y="86" font-size="9.5" fill="#6B7280">skipped exon</text>
+  <g fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"><rect x="30" y="108" width="40" height="12" rx="3"/><rect x="142" y="108" width="40" height="12" rx="3"/></g>
+  <rect x="86" y="108" width="40" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <g fill="none" stroke="#4A5568" stroke-width="1.4"><path d="M70,114 Q78,103 86,114"/><path d="M126,114 Q134,103 142,114"/></g>
+  <g fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"><rect x="30" y="138" width="40" height="12" rx="3"/><rect x="142" y="138" width="40" height="12" rx="3"/></g>
+  <path d="M70,144 Q106,128 142,144" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+
+  <!-- A5SS -->
+  <text x="220" y="86" font-size="14" font-weight="700" fill="#3B6FB6">A5SS</text>
+  <text x="258" y="86" font-size="9.5" fill="#6B7280">alt 5&#8242; site</text>
+  <rect x="230" y="108" width="48" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <rect x="266" y="108" width="12" height="12" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.1"/>
+  <rect x="342" y="108" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <path d="M278,114 Q310,99 342,114" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+  <rect x="230" y="138" width="36" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <rect x="342" y="138" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <path d="M266,144 Q304,128 342,144" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+
+  <!-- A3SS -->
+  <text x="420" y="86" font-size="14" font-weight="700" fill="#3B6FB6">A3SS</text>
+  <text x="458" y="86" font-size="9.5" fill="#6B7280">alt 3&#8242; site</text>
+  <rect x="430" y="108" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <rect x="530" y="108" width="48" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <rect x="530" y="108" width="12" height="12" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.1"/>
+  <path d="M470,114 Q500,99 530,114" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+  <rect x="430" y="138" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <rect x="542" y="138" width="36" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <path d="M470,144 Q506,128 542,144" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+
+  <!-- RI -->
+  <text x="620" y="86" font-size="14" font-weight="700" fill="#3B6FB6">RI</text>
+  <text x="642" y="86" font-size="9.5" fill="#6B7280">retained intron</text>
+  <g fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"><rect x="630" y="108" width="40" height="12" rx="3"/><rect x="742" y="108" width="40" height="12" rx="3"/></g>
+  <path d="M670,114 Q706,99 742,114" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+  <rect x="630" y="138" width="152" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <rect x="670" y="138" width="72" height="12" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.1"/>
+
+  <!-- ============ ROW 2 ============ -->
+
+  <!-- MX -->
+  <text x="20" y="246" font-size="14" font-weight="700" fill="#3B6FB6">MX</text>
+  <text x="46" y="246" font-size="9.5" fill="#6B7280">mutually excl. exons</text>
+  <g fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"><rect x="30" y="268" width="34" height="12" rx="3"/><rect x="150" y="268" width="34" height="12" rx="3"/></g>
+  <rect x="78" y="268" width="34" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <g fill="none" stroke="#4A5568" stroke-width="1.4"><path d="M64,274 Q71,264 78,274"/><path d="M112,274 Q131,262 150,274"/></g>
+  <g fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"><rect x="30" y="298" width="34" height="12" rx="3"/><rect x="150" y="298" width="34" height="12" rx="3"/></g>
+  <rect x="102" y="298" width="34" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <g fill="none" stroke="#4A5568" stroke-width="1.4"><path d="M64,304 Q83,292 102,304"/><path d="M136,304 Q143,294 150,304"/></g>
+
+  <!-- AF -->
+  <text x="220" y="246" font-size="14" font-weight="700" fill="#3B6FB6">AF</text>
+  <text x="246" y="246" font-size="9.5" fill="#6B7280">alt first exon</text>
+  <rect x="230" y="268" width="36" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <rect x="310" y="268" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <path d="M266,274 Q288,260 310,274" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+  <rect x="238" y="298" width="44" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <rect x="310" y="298" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <path d="M282,304 Q296,292 310,304" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+
+  <!-- AL -->
+  <text x="420" y="246" font-size="14" font-weight="700" fill="#3B6FB6">AL</text>
+  <text x="446" y="246" font-size="9.5" fill="#6B7280">alt last exon</text>
+  <rect x="430" y="268" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <rect x="510" y="268" width="36" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <path d="M470,274 Q490,260 510,274" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+  <rect x="430" y="298" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
+  <rect x="522" y="298" width="44" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <path d="M470,304 Q496,292 522,304" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+
+  <!-- caption -->
+  <text x="20" y="360" font-size="11" fill="#4A5568">Each event is encoded by its inclusion vs exclusion junctions; event ids follow SUPPA2: <tspan font-family="ui-monospace, monospace">gene;TYPE:chrom:coords:strand</tspan>.</text>
+</svg>

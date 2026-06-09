@@ -82,4 +82,12 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Concepts:
+      - Data model: concepts/data-model.md
+      - The transcript catalog: concepts/catalog.md
+      - From GTF to the catalog: concepts/from-gtf.md
+      - Coordinate conventions: concepts/coordinates.md
+      - Junctions & tx2junctions: concepts/junctions.md
+      - Splicing events: concepts/events.md
+      - Splice graphs & bubbles: concepts/splice-graphs.md
   - API reference: reference/

@@ -1,0 +1,78 @@
+# From GTF to the catalog
+
+![From a flat GTF to catalog tables](../_static/img/from-gtf.svg)
+
+[`TranscriptCatalog.from_gtf`][lrdata.TranscriptCatalog] turns a flat GTF/GFF
+into the linked tables of [the catalog](catalog.md). A GTF is line-oriented —
+nine tab-separated columns, one *feature* per line — and the gene → transcript →
+exon hierarchy is encoded only **implicitly**, by repeating `gene_id` and
+`transcript_id` in the attributes column. `from_gtf` reshapes that into a
+normalized, indexed, relational form.
+
+```python
+cat = ld.TranscriptCatalog.from_gtf("annotation.gtf.gz")   # .gtf / .gff / .gz
+```
+
+## What it reads
+
+| feature line | → table |
+|---|---|
+| `gene` | `genes` |
+| `transcript` / `mRNA` | `transcripts` |
+| `exon` | `exons` |
+| `CDS` | `cds` |
+| `five_prime_utr` / `three_prime_utr` (and `5UTR` / `3UTR`) | `utr` |
+
+Both attribute syntaxes are supported — GTF `key "value"` and GFF3
+`key=value` — and gzipped files are read transparently.
+
+## What it adds, fixes, and ignores
+
+**Adds (derived):** `junctions` and `tx2junctions` are computed from exon
+adjacency — they are **not** features in the GTF. See
+[Junctions & `tx2junctions`](junctions.md).
+
+**Fixes up, robustly:**
+
+- a missing `gene` line → the gene's extent is derived from its transcripts;
+- a missing `exon_number` → exons are auto-numbered in file order;
+- `novel = transcript_id.startswith("BambuTx")` flags Bambu-discovered
+  isoforms; `id_base` strips a version suffix; `support_level` is captured when
+  present.
+
+**Ignores:** feature types other than the six above, and attributes beyond
+id / name / biotype / support-level. Junction `motif` and `canonical` are left
+as placeholders (`"unknown"` / `False`) because deciding them needs a genome
+**FASTA**, which a GTF cannot provide. Splicing `events` are not parsed — call
+[`detect_events()`](events.md) for those.
+
+**Fails loud:** malformed lines (wrong field count, non-integer coordinates)
+raise with the offending `path:line`; so do overlapping/unsorted exons and
+missing required IDs — a GTF that can't form a valid structure is rejected
+rather than silently mis-parsed.
+
+## Worked example
+
+A three-exon transcript GTF produces:
+
+```text
+--- genes ---        chrom  start  end strand
+G1                    chr1    100  600      +
+
+--- transcripts ---  gene_id chrom  start  end strand  length    name
+tx1                       G1  chr1    100  600      +     501  G1-201
+
+--- exons ---        tx_id  exon_number  start  end
+                       tx1            1    100  200
+                       tx1            2    300  400
+                       tx1            3    500  600
+```
+
+(`length` is the genomic span `end − start + 1`, not the spliced mRNA length.)
+
+## Next
+
+- [The transcript catalog](catalog.md) — the object these tables form.
+- [Coordinate conventions](coordinates.md) — GTF is 1-based inclusive, and so
+  are the catalog tables.
+- [Junctions & `tx2junctions`](junctions.md) — what gets derived.

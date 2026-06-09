@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 380" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#3B6FB6"/>
+    </marker>
+    <marker id="agd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#E0A100"/>
+    </marker>
+  </defs>
+
+  <text x="30" y="30" font-size="21" font-weight="700" fill="#2D3748">From a flat GTF to the catalog tables</text>
+  <text x="30" y="51" font-size="12" fill="#6B7280">each GTF feature line maps to a table; parent&#8211;child links come from repeated gene_id / transcript_id attributes</text>
+
+  <text x="40"  y="78" font-size="11" font-weight="700" fill="#6B7280">GTF feature (1 line each)</text>
+  <text x="420" y="78" font-size="11" font-weight="700" fill="#6B7280">catalog table</text>
+
+  <!-- feature -> table rows -->
+  <g font-size="12" font-family="ui-monospace, monospace">
+    <!-- gene -->
+    <rect x="40" y="90" width="200" height="30" rx="5" fill="#EEF2F7" stroke="#94A3B8" stroke-width="1"/>
+    <text x="52" y="109" fill="#2D3748">gene</text>
+    <rect x="420" y="90" width="200" height="30" rx="5" fill="#fff" stroke="#3B6FB6" stroke-width="1.5"/>
+    <text x="432" y="109" fill="#2D3748" font-weight="700">genes</text>
+    <!-- transcript -->
+    <rect x="40" y="132" width="200" height="30" rx="5" fill="#EEF2F7" stroke="#94A3B8" stroke-width="1"/>
+    <text x="52" y="151" fill="#2D3748">transcript / mRNA</text>
+    <rect x="420" y="132" width="200" height="30" rx="5" fill="#fff" stroke="#3B6FB6" stroke-width="1.5"/>
+    <text x="432" y="151" fill="#2D3748" font-weight="700">transcripts</text>
+    <!-- exon -->
+    <rect x="40" y="174" width="200" height="30" rx="5" fill="#EEF2F7" stroke="#94A3B8" stroke-width="1"/>
+    <text x="52" y="193" fill="#2D3748">exon</text>
+    <rect x="420" y="174" width="200" height="30" rx="5" fill="#fff" stroke="#3B6FB6" stroke-width="1.5"/>
+    <text x="432" y="193" fill="#2D3748" font-weight="700">exons</text>
+    <!-- CDS -->
+    <rect x="40" y="216" width="200" height="30" rx="5" fill="#EEF2F7" stroke="#94A3B8" stroke-width="1"/>
+    <text x="52" y="235" fill="#2D3748">CDS</text>
+    <rect x="420" y="216" width="200" height="30" rx="5" fill="#fff" stroke="#3B6FB6" stroke-width="1.5"/>
+    <text x="432" y="235" fill="#2D3748" font-weight="700">cds</text>
+    <!-- UTR -->
+    <rect x="40" y="258" width="200" height="30" rx="5" fill="#EEF2F7" stroke="#94A3B8" stroke-width="1"/>
+    <text x="52" y="277" fill="#2D3748">five_/three_prime_utr</text>
+    <rect x="420" y="258" width="200" height="30" rx="5" fill="#fff" stroke="#3B6FB6" stroke-width="1.5"/>
+    <text x="432" y="277" fill="#2D3748" font-weight="700">utr</text>
+  </g>
+
+  <!-- straight mapping arrows -->
+  <g stroke="#3B6FB6" stroke-width="1.6" marker-end="url(#ag)">
+    <line x1="244" y1="105" x2="416" y2="105"/>
+    <line x1="244" y1="147" x2="416" y2="147"/>
+    <line x1="244" y1="189" x2="416" y2="189"/>
+    <line x1="244" y1="231" x2="416" y2="231"/>
+    <line x1="244" y1="273" x2="416" y2="273"/>
+  </g>
+
+  <!-- derived box -->
+  <rect x="360" y="312" width="320" height="44" rx="6" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.6"/>
+  <text x="372" y="332" font-size="12.5" font-weight="700" fill="#8A6100" font-family="ui-monospace, monospace">junctions  +  tx2junctions</text>
+  <text x="372" y="348" font-size="9.5" fill="#8A6100">derived from exon adjacency &#8212; NOT present in the GTF</text>
+  <path d="M510,204 C540,250 520,290 510,310" fill="none" stroke="#E0A100" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#agd)"/>
+
+  <text x="30" y="372" font-size="10.5" fill="#9CA3AF">Ignored: other feature types, and attributes beyond id / name / biotype / support-level. motif &amp; canonical need a genome FASTA.</text>
+</svg>

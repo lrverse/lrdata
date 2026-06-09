@@ -1,0 +1,90 @@
+# The `LongData` data model
+
+![lrdata schema](../_static/img/lrdata_schema.svg)
+
+[`LongData`][lrdata.LongData] is a thin subclass of
+[`mudata.MuData`](https://mudata.readthedocs.io/). The defining idea: in
+long-read single-cell transcriptomics every modality is a **different feature
+view of the *same* cells** — gene-level counts, transcript/isoform counts,
+junction counts, short-read genes, editing sites — so they all share one cell
+axis. lrdata makes that shared axis a hard invariant and gives the structural
+annotation a first-class home.
+
+## One cell axis, many feature views
+
+A plain `MuData` is built for multi-omics, where modalities may describe
+*different* cells (e.g. RNA vs ATAC on disjoint barcodes), so it tolerates
+non-matching `obs`. `LongData` is the opposite: it **requires every modality to
+share an identical cell set**.
+
+That invariant is enforced by `AlignedModDict` (the `.mod` container). When you
+assign a modality:
+
+- if its `obs_names` disagree with the existing modalities, assignment **raises
+  loudly** (telling you how many barcodes differ and where);
+- if only the *order* differs, it is silently reordered to match;
+- the global indices are refreshed once.
+
+```python
+import anndata as ad
+import lrdata as ld
+
+gene       = ad.AnnData(...)   # cells × genes
+transcript = ad.AnnData(...)   # same cells × isoforms
+junction   = ad.AnnData(...)   # same cells × junctions
+
+ldata = ld.LongData({"gene": gene, "transcript": transcript, "junction": junction})
+```
+
+!!! note "Why a subclass and not a convention"
+    The shared-cell invariant catches a whole class of barcode-misalignment
+    bugs at assignment time instead of letting them surface as silently wrong
+    cross-modality comparisons later.
+
+## Three additions over `MuData`
+
+| | what | where it lives |
+|---|---|---|
+| **1. Shared cell axis** | identical `obs_names` across modalities | `AlignedModDict` (`.mod`) |
+| **2. Structural catalog** | a [`TranscriptCatalog`](catalog.md) of genes / transcripts / exons / junctions / … | a first-class `.catalog` slot, **outside** `uns` |
+| **3. BAM provenance** | which cell came from which BAM | `obs[sample_col]` + an `uns["bams"]` table |
+
+The catalog sits outside `uns` because it is *structural* annotation, not
+per-cell data — and so it earns a typed accessor and validation of its own.
+
+BAM provenance is a small `uns["bams"]` table (columns `sample_col`,
+`sample_name`, `path`) keyed to cells via `obs[sample_col]`. lrdata only
+**records** this provenance — it never opens a BAM.
+
+```python
+ldata.catalog = ld.TranscriptCatalog.from_gtf("annotation.gtf")
+ldata.add_bam("/data/sample_A.bam", sample_name="A")
+```
+
+## The lrdata / scLR boundary
+
+lrdata is *only the container*: the data structure, its invariants, and IO.
+Everything that *computes* — BAM reading, normalization, statistics, plotting —
+belongs to downstream tools (scLR), which attach to `LongData` and the catalog
+through accessor namespaces (`register_lrdata_namespace` /
+`register_catalog_namespace`) rather than by subclassing. Keeping that line
+sharp is why the container stays small and dependency-light.
+
+A real object looks like this:
+
+```text
+LongData object with n_obs x n_vars = 2500 x 199442
+  5 modalities
+    gene:        2500 x 22276
+    transcript:  2500 x 33097
+    junction:    2500 x 110286
+    gene_sr:     2500 x 31053
+    editing:     2500 x 2730
+  catalog: present
+```
+
+## Next
+
+- [The transcript catalog](catalog.md) — the structural annotation.
+- [Coordinate conventions](coordinates.md) — how positions are encoded.
+- Reading & writing is via `read_h5lr` / `write_h5lr` (and the Zarr variants).

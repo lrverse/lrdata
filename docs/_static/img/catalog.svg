@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+
+  <text x="30" y="32" font-size="21" font-weight="700" fill="#2D3748">The TranscriptCatalog: linked tables</text>
+  <text x="30" y="54" font-size="11.5" fill="#6B7280">blue = stored &#183; amber = derived / detected &#183; arrows = foreign keys</text>
+
+  <!-- foreign-key arrows (under boxes); arrowhead points at the referenced table -->
+  <g fill="none" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arrow)">
+    <path d="M300,108 L200,108"/>   <!-- transcripts.gene_id -> genes -->
+    <path d="M556,89 L476,94"/>     <!-- exons.tx_id -> transcripts -->
+    <path d="M556,141 L476,112"/>   <!-- cds.tx_id -> transcripts -->
+    <path d="M556,193 L476,130"/>   <!-- utr.tx_id -> transcripts -->
+    <path d="M386,212 L386,148"/>   <!-- tx2junctions rows -> transcripts -->
+    <path d="M386,312 L386,276"/>   <!-- junctions -> tx2junctions cols -->
+    <path d="M150,312 L122,142"/>   <!-- events.gene_id -> genes -->
+  </g>
+
+  <!-- genes -->
+  <rect x="40" y="80" width="156" height="58" rx="6" fill="#fff" stroke="#3B6FB6" stroke-width="1.6"/>
+  <text x="52" y="102" font-size="13" font-weight="700" fill="#2D3748">genes</text>
+  <text x="52" y="118" font-size="10" fill="#6B7280">index: gene_id</text>
+  <text x="52" y="132" font-size="9" fill="#9CA3AF">chrom, start, end, strand, &#8230;</text>
+
+  <!-- transcripts -->
+  <rect x="300" y="74" width="172" height="70" rx="6" fill="#fff" stroke="#3B6FB6" stroke-width="1.6"/>
+  <text x="312" y="94" font-size="13" font-weight="700" fill="#2D3748">transcripts</text>
+  <text x="312" y="110" font-size="10" fill="#6B7280">index: tx_id</text>
+  <text x="312" y="124" font-size="9.5" fill="#8A6100">FK gene_id &#8594; genes</text>
+  <text x="312" y="138" font-size="9" fill="#9CA3AF">length, novel, support_level, &#8230;</text>
+
+  <!-- exons -->
+  <rect x="556" y="68" width="170" height="42" rx="6" fill="#fff" stroke="#3B6FB6" stroke-width="1.6"/>
+  <text x="568" y="88" font-size="13" font-weight="700" fill="#2D3748">exons</text>
+  <text x="568" y="102" font-size="9.5" fill="#8A6100">FK tx_id &#183; one row / exon</text>
+
+  <!-- cds -->
+  <rect x="556" y="120" width="170" height="42" rx="6" fill="#fff" stroke="#3B6FB6" stroke-width="1.6"/>
+  <text x="568" y="140" font-size="13" font-weight="700" fill="#2D3748">cds</text>
+  <text x="568" y="154" font-size="9.5" fill="#8A6100">FK tx_id &#183; optional</text>
+
+  <!-- utr (derived) -->
+  <rect x="556" y="172" width="170" height="42" rx="6" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.6"/>
+  <text x="568" y="192" font-size="13" font-weight="700" fill="#8A6100">utr</text>
+  <text x="568" y="206" font-size="9" fill="#8A6100">FK tx_id &#183; derived = exon &#8722; cds</text>
+
+  <!-- tx2junctions (derived bridge) -->
+  <rect x="300" y="212" width="172" height="60" rx="6" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.6"/>
+  <text x="312" y="232" font-size="13" font-weight="700" fill="#8A6100">tx2junctions</text>
+  <text x="312" y="248" font-size="10" fill="#8A6100">sparse bool &#183; n_tx &#215; n_junc</text>
+  <text x="312" y="262" font-size="9" fill="#9CA3AF">rows&#8596;transcripts, cols&#8596;junctions</text>
+
+  <!-- junctions -->
+  <rect x="300" y="312" width="172" height="58" rx="6" fill="#fff" stroke="#3B6FB6" stroke-width="1.6"/>
+  <text x="312" y="332" font-size="13" font-weight="700" fill="#2D3748">junctions</text>
+  <text x="312" y="348" font-size="10" fill="#6B7280">index: junction_id (derived)</text>
+  <text x="312" y="361" font-size="9" fill="#9CA3AF">chrom:start-end:strand</text>
+
+  <!-- events -->
+  <rect x="40" y="312" width="200" height="58" rx="6" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.6"/>
+  <text x="52" y="332" font-size="13" font-weight="700" fill="#8A6100">events</text>
+  <text x="52" y="348" font-size="9.5" fill="#8A6100">FK gene_id &#183; detected on demand</text>
+  <text x="52" y="361" font-size="9" fill="#9CA3AF">SE/A5SS/A3SS/RI/MX/AF/AL</text>
+</svg>

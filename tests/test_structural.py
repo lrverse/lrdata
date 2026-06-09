@@ -97,3 +97,34 @@ class TestSpliceGraph:
         )
         with pytest.raises(ValueError, match="no transcripts"):
             build_splice_graph(cat, "empty_gene")
+
+    def test_skip_bubble_is_se_not_ri(self, minimal_catalog):
+        # minimal_catalog is an exon skip: tx1 includes the middle exon, tx2
+        # skips it. The bubble must classify as SE, not RI. Regression for the
+        # _classify_bubble edge-kind fix (a skip and a retained intron are both
+        # {0, 2} by inner-node count; only the straight edge's kind tells them
+        # apart).
+        sg = build_splice_graph(minimal_catalog, "gene1")
+        assert [b.type for b in sg.bubbles] == ["SE"]
+
+    def test_retained_intron_bubble_is_ri(self, tmp_path):
+        from lrdata import TranscriptCatalog
+
+        gtf = tmp_path / "ri.gtf"
+        gtf.write_text(textwrap.dedent(
+            """\
+            chr2\tt\tgene\t100\t700\t.\t+\t.\tgene_id "G2";
+            chr2\tt\ttranscript\t100\t700\t.\t+\t.\tgene_id "G2"; transcript_id "sp";
+            chr2\tt\texon\t100\t150\t.\t+\t.\tgene_id "G2"; transcript_id "sp"; exon_number "1";
+            chr2\tt\texon\t200\t300\t.\t+\t.\tgene_id "G2"; transcript_id "sp"; exon_number "2";
+            chr2\tt\texon\t400\t500\t.\t+\t.\tgene_id "G2"; transcript_id "sp"; exon_number "3";
+            chr2\tt\texon\t600\t700\t.\t+\t.\tgene_id "G2"; transcript_id "sp"; exon_number "4";
+            chr2\tt\ttranscript\t100\t700\t.\t+\t.\tgene_id "G2"; transcript_id "ret";
+            chr2\tt\texon\t100\t150\t.\t+\t.\tgene_id "G2"; transcript_id "ret"; exon_number "1";
+            chr2\tt\texon\t200\t500\t.\t+\t.\tgene_id "G2"; transcript_id "ret"; exon_number "2";
+            chr2\tt\texon\t600\t700\t.\t+\t.\tgene_id "G2"; transcript_id "ret"; exon_number "3";
+            """
+        ))
+        cat = TranscriptCatalog.from_gtf(gtf)
+        sg = build_splice_graph(cat, "G2")
+        assert [b.type for b in sg.bubbles] == ["RI"]

@@ -68,6 +68,13 @@ def build_splice_graph(
 ) -> SpliceGraph:
     """Build a per-gene splice graph and detect bubbles.
 
+    This is the **structural / visualization** view of alternative splicing,
+    scoped to one gene: a graph whose paths are the isoforms, plus the
+    ``bubbles`` (alternative regions) with the transcripts that take each
+    path. Bubble ``type`` is a coarse geometric label — for standardized,
+    quantification-ready event calls across the genome use
+    :func:`lrdata._core.events.detect_events`.
+
     Parameters
     ----------
     catalog
@@ -124,9 +131,11 @@ def build_splice_graph(
             order = list(reversed(order))
 
         path_nodes: list[tuple[str, int]] = []
+        node_roles: list[str] = []
         if include_termini:
             tss_pos = (starts[order[0]] if strand == "+" else ends[order[0]])
             path_nodes.append(("TSS", int(tss_pos)))
+            node_roles.append("tss")
 
         for k, i in enumerate(order):
             acceptor_pos = starts[i] if strand == "+" else ends[i]
@@ -135,16 +144,30 @@ def build_splice_graph(
             is_last = (k == len(order) - 1)
             if not (is_first and include_termini):
                 path_nodes.append(("site", int(acceptor_pos)))
-            path_nodes.append(
-                ("site", int(donor_pos))
-                if not (is_last and include_termini)
-                else ("PAS", int(donor_pos))
-            )
+                node_roles.append("acc")
+            if is_last and include_termini:
+                path_nodes.append(("PAS", int(donor_pos)))
+                node_roles.append("pas")
+            else:
+                path_nodes.append(("site", int(donor_pos)))
+                node_roles.append("don")
 
         for j in range(len(path_nodes) - 1):
             n0 = path_nodes[j]
             n1 = path_nodes[j + 1]
-            g.add_edge(n0, n1)
+            # An edge is intronic when it leaves a donor and enters an
+            # acceptor (the splice between two exons); every other edge spans
+            # an exon body. This kind is what separates intron retention from
+            # exon skipping in _classify_bubble.
+            kind = (
+                "intron"
+                if node_roles[j] == "don" and node_roles[j + 1] == "acc"
+                else "exon"
+            )
+            if g.has_edge(n0, n1):
+                g.edges[n0, n1].setdefault("kind", kind)
+            else:
+                g.add_edge(n0, n1, kind=kind)
             edge_tx.setdefault((n0, n1), set()).add(tx_id)
 
     bubbles = _find_bubbles(
@@ -196,7 +219,7 @@ def _find_bubbles(
             if inner_sinks_passed:
                 continue
             bubble_type = _classify_bubble(
-                source=s, sink=t, paths=paths, strand=strand,
+                g=g, source=s, sink=t, paths=paths, strand=strand,
             )
             path_txs = _paths_to_transcripts(paths, edge_tx)
             out.append(Bubble(
@@ -233,29 +256,43 @@ def _paths_to_transcripts(paths, edge_tx) -> list[list[str]]:
 
 def _classify_bubble(
     *,
+    g: nx.DiGraph,
     source: tuple[str, int],
     sink: tuple[str, int],
     paths: list[list[tuple[str, int]]],
     strand: str,
 ) -> BubbleType:
-    """Pick a bubble-type label from the geometry of the paths."""
+    """Pick a bubble-type label from the geometry of the two paths.
+
+    This is a coarse, geometry-based heuristic intended for *structural*
+    inspection. For standardized, quantification-ready event calls use
+    :func:`lrdata._core.events.detect_events` instead.
+    """
     if len(paths) > 2:
         return "COMPLEX"
     p1, p2 = paths[0], paths[1]
-    src_kind = source[0]
-    sink_kind = sink[0]
-    if src_kind == "TSS":
+    if source[0] == "TSS":
         return "AFE"
-    if sink_kind == "PAS":
+    if sink[0] == "PAS":
         return "ALE"
+
     n_inner_1 = len(p1) - 2
     n_inner_2 = len(p2) - 2
-    if n_inner_1 == 0 and n_inner_2 > 0:
-        return "RI"
-    if n_inner_2 == 0 and n_inner_1 > 0:
-        return "RI"
-    if {n_inner_1, n_inner_2} == {0, 2}:
-        return "SE"
+
+    # When one path is a single edge (no inner splice site), the *kind* of
+    # that edge decides the call — inner-node counts alone cannot, since both
+    # SE and RI are {0, 2}. A single EXON edge means the other path splices
+    # within a retained-intron exon (RI); a single INTRON edge means the other
+    # path detours through skipped exon(s) (SE).
+    if n_inner_1 == 0 or n_inner_2 == 0:
+        straight = p1 if n_inner_1 == 0 else p2
+        detour = p2 if n_inner_1 == 0 else p1
+        if g.edges[straight[0], straight[1]].get("kind") == "exon":
+            return "RI"
+        # straight edge is intronic → exon skipping; a single skipped cassette
+        # adds exactly one inner exon (two inner nodes) to the detour.
+        return "SE" if len(detour) - 2 == 2 else "COMPLEX"
+
     if n_inner_1 == 2 and n_inner_2 == 2:
         return "MX"
     if p1[1] != p2[1] and p1[-2] == p2[-2]:

@@ -49,7 +49,13 @@ def detect_events(
     types: Iterable[str] = EVENT_TYPES,
     min_transcripts_per_gene: int = 2,
 ) -> pd.DataFrame:
-    """Detect splicing events from catalog tables.
+    """Detect splicing events from catalog tables (SUPPA2-style).
+
+    This is the **quantitative / genome-wide** view of alternative splicing:
+    a flat table of local events, each defined by its inclusion vs exclusion
+    junctions — the inputs for PSI and differential-splicing (ΔPSI) analysis.
+    For the complementary *per-gene structural* view, see
+    :func:`lrdata._core.splice_graph.build_splice_graph`.
 
     Parameters
     ----------

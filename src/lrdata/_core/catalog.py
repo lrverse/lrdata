@@ -150,7 +150,25 @@ class TranscriptCatalog:
         *,
         min_transcripts_per_gene: int = 2,
     ) -> pd.DataFrame:
-        """Detect local splicing events and store them in :attr:`events`.
+        """Detect local splicing events (SUPPA2-style) and store them in :attr:`events`.
+
+        Use this for **quantitative / comparative** splicing analysis. Every
+        event carries inclusion vs exclusion junction sets — the inputs for a
+        PSI ("percent spliced in") calculation and differential-splicing
+        (ΔPSI) testing between conditions. The output is a flat, genome-wide,
+        SUPPA2-formatted table, well suited to cross-gene statistics and to
+        interoperating with SUPPA2 tooling.
+
+        Seven event types are detected (``SE``, ``A5SS``, ``A3SS``, ``RI``,
+        ``MX``, ``AF``, ``AL``). A single structural change may legitimately
+        appear under more than one type — e.g. an exon skip is also an
+        ``A5SS``/``A3SS`` relative to its flanking junctions — because each
+        local event is a junction-pair pattern. That decomposition is by
+        design.
+
+        For the complementary *per-gene structural* view (how isoforms branch
+        and merge, which transcripts take which path), use
+        :meth:`build_splice_graph`.
 
         Re-running overwrites the previous events table.
         """
@@ -172,7 +190,18 @@ class TranscriptCatalog:
         include_termini: bool = True,
         max_paths_per_bubble: int = 8,
     ):
-        """Build a per-gene splice graph.
+        """Build a per-gene splice graph and detect its alternative-splicing bubbles.
+
+        Use this for **structural understanding and visualization** of a
+        single gene: how its isoforms branch and merge, where the alternative
+        regions ("bubbles") are, and which transcripts take which path. It
+        returns a :class:`~lrdata._core.splice_graph.SpliceGraph` — a
+        ``networkx`` graph plus typed bubbles — meant to be traversed or
+        plotted one gene at a time, not aggregated genome-wide.
+
+        Bubble ``type`` labels are a coarse, geometry-based heuristic. For
+        standardized, quantification-ready event calls (PSI/ΔPSI, genome-wide,
+        SUPPA2-comparable), use :meth:`detect_events` instead.
 
         See :func:`lrdata._core.splice_graph.build_splice_graph`.
         """

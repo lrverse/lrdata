@@ -20,13 +20,10 @@ import zarr
 from anndata.io import read_elem, write_elem
 from mudata import MuData
 
-from .._version import __version__
 from .catalog import TranscriptCatalog
 from .longdata import LongData, _validate_bams
 from .options import _quiet_mudata
 
-_LRDATA_VERSION = "0.1.0"
-_CATALOG_VERSION = "0.1.0"
 _EVENT_LIST_COLS: tuple[str, ...] = ("inclusion_junctions", "exclusion_junctions")
 
 
@@ -45,6 +42,47 @@ def _allow_nullable_strings():
         yield
     finally:
         anndata.settings.allow_write_nullable_strings = old
+
+
+def _write_lrdata(group, ldata: LongData, **kwargs: Any) -> None:
+    """Write a :class:`LongData` into an open h5py/zarr ``group``.
+
+    The single content core shared by :func:`write_h5lr` and
+    :func:`write_zarr`, which differ only in how they open the backing
+    store. Callers must already be inside :func:`_allow_nullable_strings`.
+    """
+    _write_mudata_layer(group, ldata, **kwargs)
+    if ldata._catalog is not None:
+        _write_catalog(group.require_group("catalog"), ldata._catalog, **kwargs)
+    group.attrs["encoding-type"] = "lrdata"
+    group.attrs["encoder"] = "lrdata"
+
+
+def _read_lrdata(group, *, source: str) -> LongData:
+    """Read a :class:`LongData` from an open h5py/zarr ``group``.
+
+    The single content core shared by :func:`read_h5lr` and
+    :func:`read_zarr`, which differ only in how they open the backing
+    store. ``source`` names the calling function for error messages.
+
+    Raises
+    ------
+    ValueError
+        Root ``encoding-type`` is not ``"lrdata"``.
+    """
+    enc = _attr_str(group.attrs.get("encoding-type"))
+    if enc != "lrdata":
+        raise ValueError(
+            f"{source}: expected encoding-type 'lrdata', got {enc!r}. "
+            f"Use the matching mudata reader for plain MuData stores."
+        )
+    d = _read_mudata_layer(group)
+    catalog = _read_catalog(group["catalog"]) if "catalog" in group else None
+    with _quiet_mudata():
+        mu = MuData._init_from_dict_(**d)
+    ldata = LongData._from_mudata(mu, catalog=catalog)
+    _validate_bams(ldata)
+    return ldata
 
 
 def write_h5lr(
@@ -66,14 +104,7 @@ def write_h5lr(
     """
     filename = os.fspath(filename)
     with _allow_nullable_strings(), h5py.File(filename, "w") as f:
-        _write_mudata_layer(f, ldata, **kwargs)
-        if ldata._catalog is not None:
-            _write_catalog(f.require_group("catalog"), ldata._catalog, **kwargs)
-        attrs = f.attrs
-        attrs["encoding-type"] = "lrdata"
-        attrs["encoding-version"] = _LRDATA_VERSION
-        attrs["encoder"] = "lrdata"
-        attrs["encoder-version"] = __version__
+        _write_lrdata(f, ldata, **kwargs)
 
 
 def read_h5lr(filename: str | os.PathLike[str]) -> LongData:
@@ -99,24 +130,8 @@ def read_h5lr(filename: str | os.PathLike[str]) -> LongData:
     filename = os.fspath(filename)
     if not Path(filename).exists():
         raise FileNotFoundError(f"read_h5lr: {filename}")
-
-    catalog: TranscriptCatalog | None = None
     with h5py.File(filename, "r") as f:
-        enc = _attr_str(f.attrs.get("encoding-type"))
-        if enc != "lrdata":
-            raise ValueError(
-                f"read_h5lr: expected encoding-type 'lrdata', got "
-                f"{enc!r}. Use mudata.read_h5mu for .h5mu files."
-            )
-        d = _read_mudata_layer(f)
-        if "catalog" in f:
-            catalog = _read_catalog(f["catalog"])
-
-    with _quiet_mudata():
-        mu = MuData._init_from_dict_(**d)
-    ldata = LongData._from_mudata(mu, catalog=catalog)
-    _validate_bams(ldata)
-    return ldata
+        return _read_lrdata(f, source="read_h5lr")
 
 
 def write_zarr(
@@ -140,13 +155,7 @@ def write_zarr(
         store = str(store)
     with _allow_nullable_strings():
         f = zarr.open(store, mode="w")
-        _write_mudata_layer(f, ldata, **kwargs)
-        if ldata._catalog is not None:
-            _write_catalog(f.require_group("catalog"), ldata._catalog, **kwargs)
-        f.attrs["encoding-type"] = "lrdata"
-        f.attrs["encoding-version"] = _LRDATA_VERSION
-        f.attrs["encoder"] = "lrdata"
-        f.attrs["encoder-version"] = __version__
+        _write_lrdata(f, ldata, **kwargs)
 
 
 def read_zarr(store: str | os.PathLike[str]) -> LongData:
@@ -170,23 +179,7 @@ def read_zarr(store: str | os.PathLike[str]) -> LongData:
     if isinstance(store, Path):
         store = str(store)
     f = zarr.open(store, mode="r")
-    enc = _attr_str(f.attrs.get("encoding-type"))
-    if enc != "lrdata":
-        raise ValueError(
-            f"read_zarr: expected encoding-type 'lrdata', got {enc!r}. "
-            f"Use mudata.read_zarr for plain MuData zarr stores."
-        )
-
-    d = _read_mudata_layer(f)
-    catalog = None
-    if "catalog" in f:
-        catalog = _read_catalog(f["catalog"])
-
-    with _quiet_mudata():
-        mu = MuData._init_from_dict_(**d)
-    ldata = LongData._from_mudata(mu, catalog=catalog)
-    _validate_bams(ldata)
-    return ldata
+    return _read_lrdata(f, source="read_zarr")
 
 
 def _attr_str(value) -> str | None:
@@ -265,14 +258,12 @@ def _write_catalog(group, catalog: TranscriptCatalog, **kwargs: Any) -> None:
 
         group/
         ├── attrs:
-        │   ├── encoding-type    = "lrdata-catalog"
-        │   └── encoding-version = "0.1.0"
+        │   └── encoding-type = "lrdata-catalog"
         ├── genes / transcripts / exons / junctions   (required)
         ├── cds / utr / events                        (optional)
         └── tx2junctions                              (sparse CSR)
     """
     group.attrs["encoding-type"] = "lrdata-catalog"
-    group.attrs["encoding-version"] = _CATALOG_VERSION
 
     dataset_kwargs = kwargs
     write_elem(group, "genes", catalog.genes, dataset_kwargs=dataset_kwargs)

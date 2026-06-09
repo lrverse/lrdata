@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 360" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <!-- title -->
+  <text x="40" y="40" font-size="30" font-weight="700">
+    <tspan fill="#3B6FB6">lr</tspan><tspan fill="#2D3748">data</tspan>
+  </text>
+
+  <!-- shared cell axis -->
+  <rect x="40" y="78" width="24" height="192" rx="6" fill="#4A5568"/>
+  <text transform="rotate(-90 52 174)" x="52" y="174" font-size="12" fill="#FFFFFF" text-anchor="middle">cells (obs)</text>
+
+  <!-- modality matrices: same rows (cells), different feature counts -->
+  <g stroke="#3B6FB6" fill="#E6EEF8">
+    <rect x="80"  y="78" width="96"  height="192" rx="6" stroke-width="1.5"/>
+    <rect x="186" y="78" width="130" height="192" rx="6" stroke-width="1.5"/>
+    <rect x="326" y="78" width="80"  height="192" rx="6" stroke-width="1.5"/>
+  </g>
+
+  <!-- shared horizontal grid lines span all modalities = identical cell axis -->
+  <g stroke="#B7C6DB" stroke-width="1">
+    <line x1="80" y1="116" x2="406" y2="116"/>
+    <line x1="80" y1="154" x2="406" y2="154"/>
+    <line x1="80" y1="192" x2="406" y2="192"/>
+    <line x1="80" y1="230" x2="406" y2="230"/>
+  </g>
+
+  <!-- a few feature dividers per modality -->
+  <g stroke="#B7C6DB" stroke-width="1">
+    <line x1="112" y1="78" x2="112" y2="270"/>
+    <line x1="144" y1="78" x2="144" y2="270"/>
+    <line x1="219" y1="78" x2="219" y2="270"/>
+    <line x1="252" y1="78" x2="252" y2="270"/>
+    <line x1="285" y1="78" x2="285" y2="270"/>
+    <line x1="366" y1="78" x2="366" y2="270"/>
+  </g>
+
+  <!-- modality labels -->
+  <g font-size="12" fill="#2D3748" text-anchor="middle">
+    <text x="128" y="68">gene</text>
+    <text x="251" y="68">transcript</text>
+    <text x="366" y="68">junction</text>
+  </g>
+
+  <!-- TranscriptCatalog: first-class structural slot -->
+  <rect x="80" y="296" width="326" height="46" rx="8" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.5"/>
+  <text x="92" y="316" font-size="13" font-weight="700" fill="#8A6100">TranscriptCatalog</text>
+  <text x="92" y="332" font-size="10.5" fill="#8A6100">genes · transcripts · exons · junctions · events</text>
+
+  <!-- BAM provenance tag -->
+  <rect x="416" y="296" width="84" height="46" rx="8" fill="#EDE7F6" stroke="#7E57C2" stroke-width="1.5"/>
+  <text x="458" y="315" font-size="10.5" fill="#4A2C82" text-anchor="middle">uns["bams"]</text>
+  <text x="458" y="330" font-size="10.5" fill="#4A2C82" text-anchor="middle">BAM provenance</text>
+</svg>

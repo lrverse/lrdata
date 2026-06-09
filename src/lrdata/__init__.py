@@ -10,8 +10,6 @@ from ._core.io import read_h5lr, read_zarr, write_h5lr, write_zarr
 from ._core.longdata import LongData
 from ._version import __version__
 
-__lrdataversion__ = "0.1.0"
-
 register_lrdata_namespace = make_register_namespace_decorator(
     LongData,
     "ldata",
@@ -62,5 +60,4 @@ __all__ = [
     "register_lrdata_namespace",
     "register_catalog_namespace",
     "__version__",
-    "__lrdataversion__",
 ]

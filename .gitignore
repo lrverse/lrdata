@@ -11,6 +11,9 @@ dist/
 .installed.cfg
 pip-wheel-metadata/
 
+# Docs build
+site/
+
 # Test artifacts
 .pytest_cache/
 .coverage

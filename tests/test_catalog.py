@@ -97,24 +97,6 @@ class TestQueries:
         txs = minimal_catalog.txs_containing("chr1:201-699:+")
         assert txs == ["tx2"]
 
-    def test_register_caches(self, minimal_catalog):
-        rec1 = minimal_catalog.register("tx1")
-        rec2 = minimal_catalog.register("tx1")
-        assert rec1 is rec2
-        assert "exons" in rec1
-        assert rec1["strand"] == "+"
-        assert rec1["chrom"] == "chr1"
-
-    def test_register_unknown_raises(self, minimal_catalog):
-        with pytest.raises(KeyError):
-            minimal_catalog.register("bogus")
-
-    def test_clear_register(self, minimal_catalog):
-        rec1 = minimal_catalog.register("tx1")
-        minimal_catalog.clear_register()
-        rec2 = minimal_catalog.register("tx1")
-        assert rec1 is not rec2  # cache cleared, fresh build
-
 
 class TestDetectEvents:
     def test_se_detection(self, minimal_catalog):

@@ -20,8 +20,7 @@ The contract under test (from the method docstring) is:
    each affect the digest.
 6. **Process-stable** — a freshly rebuilt identical catalog in a
    subprocess yields the same digest (no pickled/native bytes fed in).
-7. **Side-effect free** — hashing does not mutate the catalog, and the
-   lazy geometry cache (``register``) does not leak into the digest.
+7. **Side-effect free** — hashing does not mutate the catalog.
 
 Fixtures ``minimal_catalog`` etc. come from ``tests/conftest.py``.
 """
@@ -312,12 +311,6 @@ class TestSideEffectFree:
         before_tx = minimal_catalog.transcripts.copy(deep=True)
         _ = minimal_catalog.fingerprint()
         pd.testing.assert_frame_equal(minimal_catalog.transcripts, before_tx)
-
-    def test_geometry_cache_does_not_leak_into_digest(self, minimal_catalog):
-        """register() populates a lazy cache that must not affect the hash."""
-        fp0 = minimal_catalog.fingerprint()
-        minimal_catalog.register("tx1")  # populates _register_cache
-        assert minimal_catalog.fingerprint() == fp0
 
 
 # ---------------------------------------------------------------------------

@@ -326,63 +326,6 @@ class TranscriptCatalog:
         row_indices = self.tx2junctions[:, idx].nonzero()[0]
         return list(self.transcripts.index[row_indices])
 
-    def register(self, tx_id: str, data=None) -> dict:
-        """Cache or fetch parsed transcript geometry on the catalog.
-
-        Plotting loops call this with ``tx_id`` only, to fetch a memoized
-        geometry record (exons, CDS, UTR coords + mRNA length). The first
-        call for a given ``tx_id`` builds the record from the catalog
-        tables and stores it; subsequent calls return it directly.
-
-        Raises
-        ------
-        KeyError
-            ``tx_id`` not in ``self.transcripts.index``.
-        ValueError
-            ``tx_id`` is registered but has no exons in
-            ``self.exons``.
-        """
-        if tx_id not in self.transcripts.index:
-            raise KeyError(f"transcript {tx_id!r} not in catalog.")
-        if not hasattr(self, "_register_cache"):
-            self._register_cache: dict[str, dict] = {}
-        if data is not None:
-            self._register_cache[tx_id] = data
-            return data
-        if tx_id in self._register_cache:
-            return self._register_cache[tx_id]
-        ex = self.exons[self.exons["tx_id"] == tx_id].sort_values("start")
-        if ex.empty:
-            raise ValueError(
-                f"register: transcript {tx_id!r} has no exons in "
-                f"catalog.exons."
-            )
-        cds = (
-            self.cds[self.cds["tx_id"] == tx_id]
-            if self.cds is not None
-            else pd.DataFrame()
-        )
-        utr = (
-            self.utr[self.utr["tx_id"] == tx_id]
-            if self.utr is not None
-            else pd.DataFrame()
-        )
-        record = {
-            "exons": ex,
-            "cds": cds,
-            "utr": utr,
-            "strand": str(ex.iloc[0]["strand"]),
-            "chrom": str(ex.iloc[0]["chrom"]),
-            "mrna_len": int((ex["end"] - ex["start"] + 1).sum()),
-        }
-        self._register_cache[tx_id] = record
-        return record
-
-    def clear_register(self) -> None:
-        """Drop the transcript-geometry cache. Useful when the catalog mutates."""
-        if hasattr(self, "_register_cache"):
-            self._register_cache.clear()
-
     def fingerprint(self) -> str:
         """Return a deterministic SHA256 hex digest of catalog state.
 
@@ -441,9 +384,7 @@ class TranscriptCatalog:
     def copy(self) -> "TranscriptCatalog":
         """Return an independent deep copy.
 
-        All seven DataFrames and the CSR matrix are deep-copied; the
-        geometry register cache is dropped (it can be rebuilt lazily
-        from the new tables).
+        All seven DataFrames and the CSR matrix are deep-copied.
         """
         return type(self)(
             genes=self.genes.copy(deep=True),

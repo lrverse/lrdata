@@ -187,13 +187,17 @@ class LongData(MuData):
         if sample_name is None:
             sample_name = Path(os.fspath(bam_path)).stem
 
-        self._populate_sample_col(sample_col, sample_name)
-
+        # single-sample construction: the whole object is `sample_name`.
+        self._assign_sample(
+            sample_col=sample_col,
+            sample_name=sample_name,
+            cells=None,
+            overwrite=False,
+        )
         if bam_path is not None:
-            self._append_or_validate_bam_row(
-                sample_col=sample_col,
-                sample_name=sample_name,
-                path=os.fspath(bam_path),
+            self.uns["bams"] = _combine_bams(
+                [self.uns.get("bams"),
+                 _bam_row(sample_col, sample_name, os.fspath(bam_path))]
             )
 
         _validate_bams(self)
@@ -335,111 +339,44 @@ class LongData(MuData):
             Column name on ``obs`` and on ``uns["bams"]``. Default
             ``"sample_name"``.
         cells
-            Optional iterable of ``obs_names``. When provided, only
-            those cells receive the ``sample_name`` tag. When ``None``
-            and ``sample_col`` is absent, all cells receive the tag.
-            When ``None`` and ``sample_col`` is present, the table is
-            updated but cell tags are left untouched (the method then
-            verifies that at least one cell already has
-            ``obs[sample_col] == sample_name``).
+            Which cells this sample owns:
+
+            * ``None`` (default) — **all** cells are tagged
+              ``sample_name``;
+            * an iterable of ``obs_names`` — only those cells are tagged;
+            * an empty iterable — **no** cell is tagged; the
+              ``uns["bams"]`` row is registered on its own (for
+              provenance whose cells are tagged elsewhere, e.g.
+              externally or after a subset).
         overwrite
-            Allow overwriting a cell's pre-existing
+            Allow overwriting a tagged cell's pre-existing
             ``obs[sample_col]`` value when it differs from
             ``sample_name``. Default ``False``.
 
         Raises
         ------
         ValueError
-            ``cells`` references unknown ``obs_names``; an existing
-            ``obs[sample_col]`` value would be silently overwritten
-            without ``overwrite=True``; ``cells=None`` and
-            ``sample_col`` exists but no cell matches ``sample_name``;
-            an existing ``(sample_col, sample_name)`` row points to a
-            different ``path``.
+            ``cells`` references unknown ``obs_names``; a tagged cell
+            already has a different ``obs[sample_col]`` value without
+            ``overwrite=True``; an existing ``(sample_col, sample_name)``
+            row in ``uns["bams"]`` points to a different ``path`` (use
+            :meth:`update_bam_path` to rewrite it).
         """
         path_str = os.fspath(path)
-        cells_list = None if cells is None else list(cells)
 
-        bams = self.uns.get("bams")
-        bam_row_already_present = False
-        if bams is not None:
-            mask = (bams["sample_col"] == sample_col) & (
-                bams["sample_name"] == sample_name
-            )
-            if mask.any():
-                existing_paths = list(bams.loc[mask, "path"].unique())
-                if existing_paths == [path_str]:
-                    bam_row_already_present = True
-                else:
-                    raise ValueError(
-                        f"add_bam: uns['bams'] already has a row for "
-                        f"(sample_col={sample_col!r}, "
-                        f"sample_name={sample_name!r}) with path(s) "
-                        f"{existing_paths!r}, different from requested "
-                        f"{path_str!r}. Call update_bam_path(...) to "
-                        f"rewrite the path."
-                    )
-        if cells_list is not None:
-            missing = [c for c in cells_list if c not in self.obs.index]
-            if missing:
-                raise ValueError(
-                    f"add_bam: {len(missing)} cell(s) not in obs.index "
-                    f"(e.g. {missing[:3]!r})."
-                )
-        if sample_col in self.obs.columns:
-            if cells_list is None:
-                matches = (self.obs[sample_col] == sample_name).sum()
-                if matches == 0:
-                    raise ValueError(
-                        f"add_bam: sample_col {sample_col!r} exists but "
-                        f"no cells have obs[{sample_col!r}] == "
-                        f"{sample_name!r}. Pass cells=[...] to assign "
-                        f"specific cells."
-                    )
-            else:
-                existing = self.obs.loc[cells_list, sample_col]
-                non_missing = existing.notna()
-                conflict = non_missing & (existing != sample_name)
-                if conflict.any() and not overwrite:
-                    bad = list(existing[conflict].index)[:3]
-                    raise ValueError(
-                        f"add_bam: {int(conflict.sum())} cell(s) already "
-                        f"have obs[{sample_col!r}] != {sample_name!r} "
-                        f"(e.g. {bad!r}). Pass overwrite=True to override."
-                    )
-
-        if sample_col not in self.obs.columns:
-            if cells_list is None:
-                self.obs[sample_col] = pd.Series(
-                    [sample_name] * self.n_obs,
-                    index=self.obs.index,
-                    dtype="object",
-                )
-            else:
-                self.obs[sample_col] = pd.Series(
-                    [pd.NA] * self.n_obs,
-                    index=self.obs.index,
-                    dtype="object",
-                )
-                self.obs.loc[cells_list, sample_col] = sample_name
-        elif cells_list is not None:
-            self.obs.loc[cells_list, sample_col] = sample_name
-
-        if not bam_row_already_present:
-            new_row = pd.DataFrame(
-                [{
-                    "sample_col": sample_col,
-                    "sample_name": sample_name,
-                    "path": path_str,
-                }],
-                columns=list(_REQUIRED_BAM_COLUMNS),
-            )
-            if bams is None:
-                self.uns["bams"] = new_row
-            else:
-                self.uns["bams"] = pd.concat(
-                    [bams, new_row], ignore_index=True,
-                )
+        # validate first (pure; may raise; nothing mutated yet)
+        new_bams = _combine_bams(
+            [self.uns.get("bams"), _bam_row(sample_col, sample_name, path_str)]
+        )
+        # then commit: the obs assignment re-checks and mutates obs; the
+        # bams table is swapped in last, where it can no longer raise.
+        self._assign_sample(
+            sample_col=sample_col,
+            sample_name=sample_name,
+            cells=cells,
+            overwrite=overwrite,
+        )
+        self.uns["bams"] = new_bams
 
         _validate_bams(self)
 
@@ -558,73 +495,109 @@ class LongData(MuData):
             )
         return "\n".join(lines)
 
-    def _populate_sample_col(
-        self, sample_col: str, sample_name: str,
-    ) -> None:
-        """Create or fill obs[sample_col] for single-sample initialization.
-
-        If the column exists, non-missing values must equal
-        ``sample_name``; missing values get filled.
-        """
-        if sample_col not in self.obs.columns:
-            self.obs[sample_col] = pd.Series(
-                [sample_name] * self.n_obs,
-                index=self.obs.index,
-                dtype="object",
-            )
-            return
-        col = self.obs[sample_col]
-        non_missing = col.notna()
-        bad = non_missing & (col != sample_name)
-        if bad.any():
-            n_bad = int(bad.sum())
-            sample = list(col[bad].unique())[:3]
-            raise ValueError(
-                f"obs[{sample_col!r}] already contains {n_bad} cell(s) "
-                f"with value(s) other than {sample_name!r} "
-                f"(e.g. {sample!r}). Pass overwrite=True on add_bam or "
-                f"clear the column first."
-            )
-        if (~non_missing).any():
-            self.obs.loc[~non_missing, sample_col] = sample_name
-
-    def _append_or_validate_bam_row(
+    def _assign_sample(
         self,
         *,
         sample_col: str,
         sample_name: str,
-        path: str,
+        cells: Iterable[str] | None,
+        overwrite: bool,
     ) -> None:
-        """Append a row to ``uns["bams"]`` unless the same row already exists."""
-        new_row = {
-            "sample_col": sample_col,
-            "sample_name": sample_name,
-            "path": path,
-        }
-        bams = self.uns.get("bams")
-        if bams is None:
-            self.uns["bams"] = pd.DataFrame(
-                [new_row], columns=list(_REQUIRED_BAM_COLUMNS),
+        """Tag cells with ``sample_name`` in ``obs[sample_col]``.
+
+        The single obs-side primitive shared by construction and
+        :meth:`add_bam`. ``cells=None`` tags **all** cells (single-sample
+        semantics); an explicit iterable tags only those cells; an empty
+        iterable tags none (the column is still ensured, so a
+        ``uns["bams"]`` row referencing ``sample_col`` validates). All
+        checks run before any mutation, so a rejected call leaves ``obs``
+        untouched.
+
+        Raises
+        ------
+        ValueError
+            ``cells`` references unknown ``obs_names``; a target cell
+            already carries a different non-missing value while
+            ``overwrite`` is ``False``.
+        """
+        targets = self.obs.index if cells is None else pd.Index(list(cells))
+        if cells is not None:
+            missing = targets.difference(self.obs.index)
+            if len(missing):
+                raise ValueError(
+                    f"add_bam: {len(missing)} cell(s) not in obs.index "
+                    f"(e.g. {list(missing[:3])!r})."
+                )
+        if sample_col not in self.obs.columns:
+            self.obs[sample_col] = pd.Series(
+                [pd.NA] * self.n_obs, index=self.obs.index, dtype="object",
             )
-            return
-        mask = (bams["sample_col"] == sample_col) & (
-            bams["sample_name"] == sample_name
-        )
-        if mask.any():
-            existing_paths = list(bams.loc[mask, "path"].unique())
-            if existing_paths == [path]:
-                return
+        existing = self.obs.loc[targets, sample_col]
+        conflict = existing.notna() & (existing != sample_name)
+        if conflict.any() and not overwrite:
+            bad = list(existing[conflict].index[:3])
             raise ValueError(
-                f"add_bam: uns['bams'] already has a row for "
-                f"(sample_col={sample_col!r}, sample_name={sample_name!r}) "
-                f"with path(s) {existing_paths!r}, different from "
-                f"requested {path!r}. Call update_bam_path(...) to "
-                f"rewrite the path."
+                f"obs[{sample_col!r}] already tags {int(conflict.sum())} "
+                f"cell(s) with a value other than {sample_name!r} "
+                f"(e.g. {bad!r}); pass overwrite=True (or clear "
+                f"obs[{sample_col!r}]) to override."
             )
-        self.uns["bams"] = pd.concat(
-            [bams, pd.DataFrame([new_row], columns=list(_REQUIRED_BAM_COLUMNS))],
-            ignore_index=True,
+        self.obs.loc[targets, sample_col] = sample_name
+
+def _bam_row(sample_col: str, sample_name: str, path: str) -> pd.DataFrame:
+    """One canonical ``uns["bams"]`` row as a 1-row DataFrame."""
+    return pd.DataFrame(
+        [{"sample_col": sample_col, "sample_name": sample_name, "path": path}],
+        columns=list(_REQUIRED_BAM_COLUMNS),
+    )
+
+
+def _combine_bams(
+    tables: "list[pd.DataFrame | None]",
+) -> pd.DataFrame | None:
+    """Combine BAM tables, enforcing ``(sample_col, sample_name) → one path``.
+
+    The single integrity rule for ``uns["bams"]``, shared by every path
+    that grows the table:
+
+    - construction and :meth:`LongData.add_bam` pass
+      ``[existing_table, one_new_row]`` (the incremental case);
+    - :func:`lrdata.concat` passes the per-input tables (the batch case).
+
+    Rows with the same key **and** identical ``path`` are de-duplicated;
+    the same key with two different paths raises, reporting every
+    conflicting key at once. **Pure** — no input is mutated. Returns
+    ``None`` when every input is ``None`` / empty. Key order follows first
+    appearance, so an incremental add appends after the existing rows.
+
+    Raises
+    ------
+    ValueError
+        A ``(sample_col, sample_name)`` key maps to more than one path.
+    """
+    present = [t for t in tables if t is not None and len(t)]
+    if not present:
+        return None
+    all_rows = pd.concat(present, ignore_index=True)
+    grouped = all_rows.groupby(
+        ["sample_col", "sample_name"], as_index=False, sort=False,
+    )["path"].agg(lambda paths: list(dict.fromkeys(paths)))
+    bad = grouped[grouped["path"].apply(len) > 1]
+    if not bad.empty:
+        conflicts = [
+            {"sample_col": r["sample_col"], "sample_name": r["sample_name"],
+             "paths": r["path"]}
+            for r in bad.head(3).to_dict(orient="records")
+        ]
+        raise ValueError(
+            f"conflicting BAM paths: {len(bad)} (sample_col, sample_name) "
+            f"key(s) map to more than one path; a key must map to exactly "
+            f"one path (e.g. {conflicts!r}). Reconcile them (e.g. "
+            f"update_bam_path) before combining."
         )
+    grouped["path"] = grouped["path"].apply(lambda paths: paths[0])
+    return grouped[list(_REQUIRED_BAM_COLUMNS)].reset_index(drop=True)
+
 
 def _check_bams_table(bams, *, obs_columns) -> None:
     """Validate a candidate BAM table against the named ``obs`` columns.

@@ -19,7 +19,7 @@ import pandas as pd
 
 from .longdata import (
     LongData,
-    _REQUIRED_BAM_COLUMNS,
+    _combine_bams,
     _validate_bams,
 )
 from .options import _quiet_mudata
@@ -96,9 +96,8 @@ def concat(
     result = LongData._from_mudata(merged_md, catalog=result_catalog)
     result.uns.pop("bams", None)
 
-    non_empty = [b for b in bam_tables if b is not None]
-    if non_empty:
-        merged_bams = _merge_bam_tables(non_empty)
+    merged_bams = _combine_bams(bam_tables)
+    if merged_bams is not None:
         result.bams = merged_bams
 
     _validate_bams(result)
@@ -140,30 +139,3 @@ def _reconcile_catalogs(items: list[LongData]):
                 f"from the same source GTF, before concatenating."
             )
     return first.copy()
-
-
-def _merge_bam_tables(tables: list[pd.DataFrame]) -> pd.DataFrame:
-    """Concatenate per-input BAM tables; dedupe identical rows; raise on conflicts.
-
-    A "conflict" is two rows that share ``(sample_col, sample_name)``
-    but disagree on ``path``. The user must reconcile inputs (e.g.
-    call :meth:`LongData.update_bam_path` on one of them) before
-    concatenating.
-    """
-    all_rows = pd.concat(tables, ignore_index=True)
-    grouped = (
-        all_rows.groupby(
-            ["sample_col", "sample_name"], as_index=False, sort=False,
-        )["path"].agg(lambda paths: list(dict.fromkeys(paths)))
-    )
-    bad = grouped[grouped["path"].apply(len) > 1]
-    if not bad.empty:
-        sample = bad.head(3).to_dict(orient="records")
-        raise ValueError(
-            f"lrdata.concat: conflicting BAM paths for the same "
-            f"(sample_col, sample_name) key in input tables: "
-            f"{sample!r}. Reconcile the inputs (e.g. update_bam_path) "
-            f"before concatenating."
-        )
-    grouped["path"] = grouped["path"].apply(lambda paths: paths[0])
-    return grouped[list(_REQUIRED_BAM_COLUMNS)].reset_index(drop=True)

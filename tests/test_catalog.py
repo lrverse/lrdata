@@ -1,12 +1,12 @@
-"""Tests for TranscriptCatalog repr, fingerprint, copy, and queries."""
+"""Tests for TranscriptCatalog repr, copy, queries, and event detection.
+
+The ``fingerprint()`` contract lives in its own module,
+``tests/test_fingerprint.py``.
+"""
 
 from __future__ import annotations
 
-import multiprocessing as mp
-import os
-
 import numpy as np
-import pandas as pd
 import pytest
 import scipy.sparse as sp
 
@@ -61,51 +61,6 @@ class TestRepr:
         minimal_catalog.detect_events(types=["SE"])
         r = repr(minimal_catalog)
         assert "events: detected" in r
-
-
-class TestFingerprint:
-    def test_stable_across_runs(self, minimal_catalog):
-        assert minimal_catalog.fingerprint() == minimal_catalog.fingerprint()
-
-    def test_changes_with_content(self, minimal_catalog):
-        fp1 = minimal_catalog.fingerprint()
-        cat2 = minimal_catalog.copy()
-        cat2.transcripts.loc["tx1", "length"] = 999
-        fp2 = cat2.fingerprint()
-        assert fp1 != fp2
-
-    def test_invariant_to_extra_column_order(self, minimal_catalog):
-        """The same extra columns in different insertion order hash equally."""
-        cat_a = minimal_catalog.copy()
-        cat_b = minimal_catalog.copy()
-        # Add same data, different column-insertion order
-        cat_a.transcripts["alpha_col"] = ["v1", "v2"]
-        cat_a.transcripts["beta_col"] = [1, 2]
-        cat_b.transcripts["beta_col"] = [1, 2]
-        cat_b.transcripts["alpha_col"] = ["v1", "v2"]
-        assert cat_a.fingerprint() == cat_b.fingerprint()
-
-    def test_stable_across_processes(self, minimal_catalog, tmp_path):
-        # Same content rebuilt freshly in a subprocess must hash the
-        # same as in-process.
-        fp_main = minimal_catalog.fingerprint()
-        script = tmp_path / "fp_proc.py"
-        script.write_text(
-            "import pickle, sys\n"
-            "from lrdata import TranscriptCatalog\n"
-            "with open(sys.argv[1], 'rb') as f:\n"
-            "    cat = pickle.load(f)\n"
-            "print(cat.fingerprint())\n"
-        )
-        import pickle
-        pkl = tmp_path / "cat.pkl"
-        with open(pkl, "wb") as f:
-            pickle.dump(minimal_catalog, f)
-        import subprocess, sys
-        out = subprocess.check_output(
-            [sys.executable, str(script), str(pkl)], text=True,
-        )
-        assert out.strip() == fp_main
 
 
 class TestCopy:

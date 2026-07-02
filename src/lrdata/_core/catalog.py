@@ -504,15 +504,49 @@ def _subtract_inclusive(
     return out
 
 
+# Object-dtype columns whose inferred content is one of these are hashable
+# directly by ``hash_pandas_object``; anything else object-typed (notably the
+# ``events`` junction-*list* columns) must be canonicalized first.
+_HASHABLE_OBJECT_KINDS = frozenset({"string", "empty", "boolean"})
+
+
+def _hash_values(h: "hashlib._Hash", values: "pd.Series | pd.Index") -> None:
+    """Feed a column/index's values into ``h`` via a vectorized row hash.
+
+    ``pandas.util.hash_pandas_object`` returns one deterministic uint64
+    per row in row order (C-implemented), so ``.tobytes()`` on that
+    array is an order-preserving, dtype-aware digest of the whole column
+    without a per-element Python loop. The value dtype is folded into the
+    header by the callers, and ``hash_pandas_object`` itself hashes
+    numeric vs string content differently, so ``999`` (int) and ``999.0``
+    (float) never collide.
+
+    Dispatch is explicit, not exception-driven: a column is routed to the
+    per-element canonicalizer (``_canon``) only when it is object-dtype
+    *and* its inferred content is not directly hashable — i.e. it holds
+    lists/tuples or mixed types (the ``events`` ``inclusion_junctions`` /
+    ``exclusion_junctions`` columns). Every other column takes the fast
+    path. There is deliberately no ``try/except`` around the fast path:
+    if ``hash_pandas_object`` ever fails on a column routed here, that is
+    a genuine unexpected condition and the error must surface, not be
+    silently absorbed into the canonicalized path.
+    """
+    s = values if isinstance(values, pd.Series) else values.to_series()
+    if s.dtype == object and pd.api.types.infer_dtype(
+        s, skipna=False
+    ) not in _HASHABLE_OBJECT_KINDS:
+        s = s.map(_canon)
+    codes = pd.util.hash_pandas_object(s, index=False).to_numpy()
+    h.update(codes.astype(np.uint64, copy=False).tobytes())
+
+
 def _hash_index(h: "hashlib._Hash", index: pd.Index) -> None:
     h.update(b"INDEX:name=")
     h.update(str(index.name).encode())
     h.update(b" dtype=")
     h.update(str(index.dtype).encode())
     h.update(b"\n")
-    for v in index.to_list():
-        h.update(_encode_value(v))
-        h.update(b"\x00")
+    _hash_values(h, index)
 
 
 def _hash_column(h: "hashlib._Hash", name: str, series: pd.Series) -> None:
@@ -521,33 +555,21 @@ def _hash_column(h: "hashlib._Hash", name: str, series: pd.Series) -> None:
     h.update(b" dtype=")
     h.update(str(series.dtype).encode())
     h.update(b"\n")
-    for v in series.to_list():
-        h.update(_encode_value(v))
-        h.update(b"\x00")
+    _hash_values(h, series)
 
-def _encode_value(v) -> bytes:
-    """Canonical byte encoding of a Python scalar / list / None / NaN.
 
-    ``Series.to_list()`` and ``Index.to_list()`` normalize numpy
-    scalars to Python scalars before this function sees them, so the
-    isinstance ladder below is exhaustive for the catalog dtypes we
-    accept (int, float, bool, str, None, lists from object-dtype
-    columns).
+def _canon(v) -> str:
+    """Canonical string for one object-column element (list-column fallback).
+
+    Distinguishes ``None`` / ``NaN`` / list-or-tuple / plain scalar so
+    that, e.g., ``None`` and the string ``"None"`` do not collide. Only
+    used for object columns whose elements are not natively hashable by
+    ``hash_pandas_object`` (the event junction-list columns).
     """
     if v is None:
-        return b"N\x01"
-    if isinstance(v, float):
-        if v != v:
-            return b"NAN\x01"
-        return b"F\x01" + repr(v).encode()
-    if isinstance(v, bool):
-        return b"B\x01" + (b"1" if v else b"0")
-    if isinstance(v, int):
-        return b"I\x01" + str(v).encode()
+        return "\x00N"
+    if isinstance(v, float) and v != v:
+        return "\x00NAN"
     if isinstance(v, (list, tuple)):
-        return b"L\x01" + json.dumps(
-            list(v), sort_keys=False, default=str
-        ).encode()
-    if isinstance(v, (bytes, bytearray)):
-        return b"X\x01" + bytes(v)
-    return b"S\x01" + str(v).encode()
+        return "\x00L" + json.dumps(list(v), sort_keys=False, default=str)
+    return "\x00S" + str(v)

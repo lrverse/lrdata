@@ -147,6 +147,32 @@ class TestAddBam:
         with pytest.raises(ValueError, match="not in obs.index"):
             ldata.add_bam("/A.bam", sample_name="A", cells=["bogus"])
 
+    def test_empty_cells_registers_row_only(self, gene_adata):
+        # cells=[] registers the bams row without tagging any cell; the
+        # sample_col column is still ensured so the row validates.
+        ldata = LongData({"gene": gene_adata})
+        ldata.add_bam("/A.bam", sample_name="A", cells=[])
+        assert list(ldata.bams["sample_name"]) == ["A"]
+        assert "sample_name" in ldata.obs.columns
+        assert ldata.obs["sample_name"].isna().all()
+
+    def test_cells_none_tags_all_when_column_exists(self, gene_adata, cell_names):
+        # cells=None means "all cells" regardless of whether the column
+        # already exists — no hidden-state-dependent passive mode.
+        ldata = LongData({"gene": gene_adata})
+        ldata.add_bam("/A.bam", sample_name="A", cells=cell_names[:2])
+        assert ldata.obs["sample_name"].isna().sum() == len(cell_names) - 2
+        ldata.add_bam("/A.bam", sample_name="A")  # same path, cells=None
+        assert list(ldata.obs["sample_name"].unique()) == ["A"]
+        assert len(ldata.bams) == 1  # still one row
+
+    def test_add_bam_atomic_on_cell_error(self, gene_adata):
+        # a rejected add_bam (bogus cells) must leave uns["bams"] untouched.
+        ldata = LongData({"gene": gene_adata})
+        with pytest.raises(ValueError, match="not in obs.index"):
+            ldata.add_bam("/A.bam", sample_name="A", cells=["bogus"])
+        assert ldata.bams is None  # nothing committed
+
 
 class TestUpdateBamPath:
     def test_rewrites_path(self, gene_adata):

@@ -3,20 +3,25 @@
 ![Coordinate conventions on one locus](../_static/img/coordinates.svg)
 
 Genomic coordinates are the most common source of off-by-one bugs, because
-different tools count differently. lrdata is internally consistent, but it does
-mix two systems on purpose — this page is the one rule you need to remember.
+different tools count differently. lrdata is internally consistent: every
+coordinate it stores is 1-based, inclusive. You only meet 0-based, half-open
+(BED) coordinates when handing data to a tool that expects them — including the
+display/track layer in the
+[`ggtracks`](https://pypi.org/project/ggtracks-python/) package. This page is
+the one rule you need to remember.
 
 ## The rule
 
-> **Everything in lrdata is 1-based, inclusive — *except* `GenomicMapper`
-> spans, which are 0-based, half-open (BED).**
+> **Everything in lrdata is 1-based, inclusive.** Convert to 0-based,
+> half-open (BED) only when handing off to a tool that expects it (e.g. the
+> `ggtracks` display layer).
 
 | where | convention | example (exon E1 = chr1 100–200) |
 |---|---|---|
 | `genes` / `transcripts` / `exons` / `cds` / `utr` | **1-based inclusive** | `start=100, end=200` |
 | junction ids | **1-based inclusive, intronic** | `chr1:201-299:+` |
 | event ids (SUPPA2) | **exonic-boundary positions** | `…:200-300:…` |
-| `GenomicMapper` spans | **0-based half-open (BED)** | `[99, 200)` |
+| BED / `ggtracks` intervals (on hand-off) | **0-based half-open** | `[99, 200)` |
 
 Two subtleties beyond the base:
 

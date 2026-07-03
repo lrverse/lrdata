@@ -28,7 +28,7 @@
     <text x="66" y="178" fill="#2D3748"><tspan font-weight="700">1-based, inclusive</tspan> &#8212; E1 = 100&#8211;200<tspan fill="#9CA3AF">  &#183; catalog, junctions, UTR, GTF</tspan></text>
 
     <circle cx="50" cy="202" r="6" fill="#B85450"/>
-    <text x="66" y="206" fill="#2D3748"><tspan font-weight="700">0-based, half-open (BED)</tspan> &#8212; E1 = [99, 200)<tspan fill="#9CA3AF">  &#183; GenomicMapper spans</tspan></text>
+    <text x="66" y="206" fill="#2D3748"><tspan font-weight="700">0-based, half-open (BED)</tspan> &#8212; E1 = [99, 200)<tspan fill="#9CA3AF">  &#183; BED / ggtracks intervals</tspan></text>
 
     <circle cx="50" cy="230" r="6" fill="#4A5568"/>
     <text x="66" y="234" fill="#2D3748"><tspan font-weight="700">junction id</tspan> (intronic) &#8212; chr1:201&#8211;299<tspan fill="#9CA3AF">  &#183; = E1.end+1 &#8230; E2.start&#8722;1</tspan></text>

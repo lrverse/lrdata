@@ -1,9 +1,10 @@
 """Comprehensive tests for ``TranscriptCatalog.fingerprint``.
 
-``fingerprint()`` is the sole structural-equality primitive in lrdata:
-:func:`lrdata.concat` uses it to refuse merging samples whose catalogs
-disagree. A silent bug here would let mismatched catalogs merge (columns
-misaligned across the cell axis) or spuriously reject compatible ones.
+``fingerprint()`` is lrdata's deterministic structural digest for a
+catalog — a hash users can compare across processes to tell whether two
+catalogs are byte-identical. (Cross-sample merging is handled structurally
+by :func:`lrdata.merge_catalogs`, not by this digest.) A silent bug here
+would make equal catalogs hash differently or let distinct ones collide.
 
 The contract under test (from the method docstring) is:
 
@@ -314,7 +315,7 @@ class TestSideEffectFree:
 
 
 # ---------------------------------------------------------------------------
-# 8. integration with the concat gate (the sole real caller)
+# 8. integration with lrdata.concat (catalog reconciliation)
 # ---------------------------------------------------------------------------
 
 class TestConcatGateIntegration:
@@ -334,13 +335,13 @@ class TestConcatGateIntegration:
         merged = lrdata.concat([a, b])
         assert merged.catalog.fingerprint() == minimal_catalog.fingerprint()
 
-    def test_mismatched_catalogs_rejected(self, ldata, minimal_catalog):
+    def test_locus_conflict_rejected(self, ldata, minimal_catalog):
         import lrdata
         a = self._relabel_cells(ldata.copy(), "a_")
         b = self._relabel_cells(ldata.copy(), "b_")
         a.catalog = minimal_catalog.copy()
         b_cat = minimal_catalog.copy()
-        b_cat.transcripts.loc["tx1", "length"] = 999  # structural drift
+        b_cat.transcripts.loc["tx1", "end"] = 999  # same id, different locus
         b.catalog = b_cat
-        with pytest.raises(ValueError, match="fingerprint"):
+        with pytest.raises(ValueError, match="different loci"):
             lrdata.concat([a, b])

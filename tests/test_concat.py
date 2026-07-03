@@ -79,13 +79,33 @@ class TestCatalog:
         with pytest.raises(ValueError, match="mixed"):
             concat([a, b], join="outer")
 
-    def test_structural_mismatch_raises(self, minimal_catalog):
+    def test_locus_conflict_raises(self, minimal_catalog):
+        # A non-locus drift (e.g. length) no longer blocks the merge; a
+        # *locus* conflict (same tx_id, different coordinates) does.
+        a = _make("A", catalog=minimal_catalog)
+        b_cat = minimal_catalog.copy()
+        b_cat.transcripts.loc["tx1", "end"] = 999
+        b = _make("B", catalog=b_cat)
+        with pytest.raises(ValueError, match="different loci"):
+            concat([a, b], join="outer")
+
+    def test_non_locus_drift_merges(self, minimal_catalog):
+        # Same features, only an annotation column differs -> first wins, merges.
         a = _make("A", catalog=minimal_catalog)
         b_cat = minimal_catalog.copy()
         b_cat.transcripts.loc["tx1", "length"] = 999
         b = _make("B", catalog=b_cat)
-        with pytest.raises(ValueError, match="fingerprint"):
-            concat([a, b], join="outer")
+        merged = concat([a, b], join="outer")
+        assert set(merged.catalog.transcripts.index) == {"tx1", "tx2"}
+        assert int(merged.catalog.transcripts.loc["tx1", "length"]) == \
+            int(minimal_catalog.transcripts.loc["tx1", "length"])  # first wins
+
+    def test_per_sample_catalogs_merge(self, make_catalog):
+        # Two replicates whose catalogs differ by per-sample transcripts.
+        a = _make("A", catalog=make_catalog({"tx1": (100, 200), "tx2": (300, 400)}))
+        b = _make("B", catalog=make_catalog({"tx1": (100, 200), "tx3": (500, 600)}))
+        merged = concat([a, b], join="outer")
+        assert set(merged.catalog.transcripts.index) == {"tx1", "tx2", "tx3"}
 
     def test_none_in_all_inputs(self):
         a = _make("A")
@@ -143,3 +163,37 @@ class TestBAMMerge:
         b = _make("B")
         merged = concat([a, b], join="outer")
         assert merged.bams is None
+
+
+class TestConcatCompatibility:
+    @staticmethod
+    def _ld(prefix, mods):
+        cells = [f"{prefix}_c{i}" for i in range(3)]
+        return LongData({
+            name: AnnData(
+                X=sp.csr_matrix(np.ones((3, len(vn)))),
+                obs=pd.DataFrame(index=cells),
+                var=pd.DataFrame(index=vn),
+            )
+            for name, vn in mods.items()
+        })
+
+    def test_mismatched_modality_sets_raise(self):
+        a = self._ld("A", {"gene": ["g0", "g1"], "transcript": ["t0"]})
+        b = self._ld("B", {"gene": ["g0", "g1"]})
+        with pytest.raises(ValueError, match="modality set"):
+            concat([a, b], join="outer")
+
+    def test_cross_modality_id_collision_raises(self):
+        # gene and gene_sr both carry "g0" -> non-unique global var
+        a = self._ld("A", {"gene": ["g0", "g1"], "gene_sr": ["g0", "s1"]})
+        b = self._ld("B", {"gene": ["g0", "g1"], "gene_sr": ["g0", "s1"]})
+        with pytest.raises(ValueError, match="across modalities"):
+            concat([a, b], join="outer")
+
+    def test_distinct_namespaces_ok(self):
+        a = self._ld("A", {"gene": ["g0", "g1"], "gene_sr": ["sr:g0", "sr:g1"]})
+        b = self._ld("B", {"gene": ["g0", "g1"], "gene_sr": ["sr:g0", "sr:g1"]})
+        merged = concat([a, b], join="outer")
+        assert set(merged.mod) == {"gene", "gene_sr"}
+        assert merged.n_obs == 6

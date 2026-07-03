@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import warnings
 from pathlib import Path
 from typing import Iterable, Literal
 
@@ -514,3 +515,162 @@ def _canon(v) -> str:
     if isinstance(v, (list, tuple)):
         return "\x00L" + json.dumps(list(v), sort_keys=False, default=str)
     return "\x00S" + str(v)
+
+
+def merge_catalogs(catalogs: "list[TranscriptCatalog]") -> "TranscriptCatalog":
+    """Union structural catalogs by feature id.
+
+    Returns a new catalog whose tables are the union of the inputs', keyed
+    by feature id (``gene_id`` / ``tx_id`` / ``junction_id``). A feature id
+    shared by more than one input must denote the same **locus**
+    (``chrom``/``start``/``end``/``strand`` — plus ``gene_id`` for
+    transcripts); annotation and derived columns take the first input's
+    value. ``tx2junctions`` is rebuilt over the merged transcript / junction
+    axes. Detected ``events`` are dropped (re-run :meth:`detect_events` on
+    the result).
+
+    This is the reconciliation step behind :func:`lrdata.concat`. It does
+    **not** normalise id conventions: inputs whose ids differ only in
+    representation (e.g. Ensembl version suffixes ``ENSMUST…``. vs
+    ``ENSMUST….1``) are treated as *disjoint* feature sets — harmonise ids
+    upstream first. When the inputs share no transcript id at all a warning
+    is emitted, since that usually signals such a mismatch.
+
+    Raises
+    ------
+    ValueError
+        Empty input, or a shared feature id denotes a different locus in
+        two inputs.
+    """
+    cats = list(catalogs)
+    if not cats:
+        raise ValueError("merge_catalogs: no catalogs to merge.")
+    if len(cats) == 1:
+        return cats[0].copy()
+
+    genes = _union_indexed(cats, "genes", ("chrom", "start", "end", "strand"))
+    transcripts = _union_indexed(
+        cats, "transcripts", ("gene_id", "chrom", "start", "end", "strand"),
+    )
+    junctions = _union_indexed(
+        cats, "junctions", ("chrom", "start", "end", "strand"),
+    )
+    exons = _union_children(cats, "exons")
+    cds = _union_children(cats, "cds")
+    utr = _union_children(cats, "utr")
+    tx2junctions = _rebuild_tx2junctions(
+        cats, transcripts.index, junctions.index,
+    )
+    _warn_if_no_shared_transcripts(cats)
+    return TranscriptCatalog(
+        genes=genes,
+        transcripts=transcripts,
+        exons=exons,
+        junctions=junctions,
+        tx2junctions=tx2junctions,
+        cds=cds,
+        utr=utr,
+    )
+
+
+def _union_indexed(
+    catalogs: "list[TranscriptCatalog]",
+    attr: str,
+    locus_cols: tuple[str, ...],
+) -> pd.DataFrame:
+    """Union same-indexed catalog tables; the first input wins per id.
+
+    A feature id shared across inputs must agree on ``locus_cols`` (its
+    genomic identity); every other column takes the first input's value.
+    """
+    combined = pd.concat([getattr(c, attr) for c in catalogs])
+    dup = combined[combined.index.duplicated(keep=False)]
+    if len(dup):
+        cols = [c for c in locus_cols if c in dup.columns]
+        sig = dup[cols].astype(str).agg("|".join, axis=1)
+        counts = sig.groupby(level=0).nunique()
+        bad = counts[counts > 1]
+        if len(bad):
+            ids = list(bad.index[:3])
+            raise ValueError(
+                f"merge_catalogs: {attr} id(s) {ids!r} denote different loci "
+                f"across inputs (compared on {cols}); the same id must map to "
+                f"the same locus. Harmonise the source annotations before "
+                f"concatenating."
+            )
+    return combined[~combined.index.duplicated(keep="first")]
+
+
+def _union_children(
+    catalogs: "list[TranscriptCatalog]", attr: str,
+) -> pd.DataFrame | None:
+    """Union long-form child tables (exons / cds / utr) by ``tx_id``, first-wins."""
+    seen: set = set()
+    parts: list[pd.DataFrame] = []
+    for c in catalogs:
+        df = getattr(c, attr)
+        if df is None:
+            continue
+        fresh = df[~df["tx_id"].isin(seen)]
+        if len(fresh):
+            parts.append(fresh)
+        seen |= set(df["tx_id"])
+    if not parts:
+        return None
+    return pd.concat(parts, ignore_index=True)
+
+
+def _rebuild_tx2junctions(
+    catalogs: "list[TranscriptCatalog]",
+    tx_index: pd.Index,
+    junc_index: pd.Index,
+) -> sp.csr_matrix:
+    """Rebuild the tx×junction incidence over the merged axes (first-wins per tx)."""
+    tpos = {t: i for i, t in enumerate(tx_index)}
+    jpos = {j: i for i, j in enumerate(junc_index)}
+    seen: set = set()
+    rows: list[np.ndarray] = []
+    cols: list[np.ndarray] = []
+    for c in catalogs:
+        tx_ids = c.transcripts.index
+        fresh = np.fromiter(
+            (t not in seen for t in tx_ids), dtype=bool, count=len(tx_ids),
+        )
+        seen.update(tx_ids)
+        if not fresh.any():
+            continue
+        idx = np.flatnonzero(fresh)
+        sub = c.tx2junctions.tocsr()[idx].tocoo()
+        row_map = np.fromiter(
+            (tpos[t] for t in tx_ids[idx]), dtype=np.int64, count=len(idx),
+        )
+        col_map = np.fromiter(
+            (jpos[j] for j in c.junctions.index),
+            dtype=np.int64, count=len(c.junctions.index),
+        )
+        rows.append(row_map[sub.row])
+        cols.append(col_map[sub.col])
+    r = np.concatenate(rows) if rows else np.empty(0, dtype=np.int64)
+    k = np.concatenate(cols) if cols else np.empty(0, dtype=np.int64)
+    return sp.csr_matrix(
+        (np.ones(len(r), dtype=bool), (r, k)),
+        shape=(len(tx_index), len(junc_index)),
+    )
+
+
+def _warn_if_no_shared_transcripts(
+    catalogs: "list[TranscriptCatalog]",
+) -> None:
+    """Warn when inputs share no transcript id (often an id-convention mismatch)."""
+    if len(catalogs) < 2:
+        return
+    sets = [set(c.transcripts.index) for c in catalogs]
+    total = sum(len(s) for s in sets)
+    if total and len(set().union(*sets)) == total:
+        warnings.warn(
+            "merge_catalogs: the input catalogs share no transcript ids. If "
+            "these are the same annotation, verify the ids use a consistent "
+            "convention (e.g. strip Ensembl version suffixes) before "
+            "concatenating.",
+            stacklevel=2,
+        )

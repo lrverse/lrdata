@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from lrdata import TranscriptCatalog
+from lrdata import TranscriptCatalog, merge_catalogs
 
 
 class TestValidation:
@@ -108,3 +108,53 @@ class TestDetectEvents:
     def test_unknown_event_type_raises(self, minimal_catalog):
         with pytest.raises(ValueError, match="Unknown"):
             minimal_catalog.detect_events(types=["NOPE"])
+
+
+class TestMergeCatalogs:
+    def test_union_of_features(self, make_catalog):
+        # tx1 shared; tx2 only in A, tx3 only in B; each with its own junction.
+        a = make_catalog(
+            {"tx1": (100, 200), "tx2": (300, 400)},
+            {"j1": (200, 300)}, {"tx2": ["j1"]},
+        )
+        b = make_catalog(
+            {"tx1": (100, 200), "tx3": (500, 600)},
+            {"j2": (400, 500)}, {"tx3": ["j2"]},
+        )
+        m = merge_catalogs([a, b])
+        assert set(m.transcripts.index) == {"tx1", "tx2", "tx3"}
+        assert set(m.junctions.index) == {"j1", "j2"}
+        assert m.tx2junctions.shape == (3, 2)
+        # per-tx junctions survive the axis remap
+        assert m.get_junctions("tx2") == ["j1"]
+        assert m.get_junctions("tx3") == ["j2"]
+        assert m.get_junctions("tx1") == []
+        # child tables unioned by tx_id
+        assert set(m.exons["tx_id"]) == {"tx1", "tx2", "tx3"}
+
+    def test_identical_inputs_preserve_fingerprint(self, make_catalog):
+        a = make_catalog(
+            {"tx1": (100, 200), "tx2": (300, 400)},
+            {"j1": (200, 300)}, {"tx2": ["j1"]},
+        )
+        m = merge_catalogs([a, a.copy()])
+        assert set(m.transcripts.index) == {"tx1", "tx2"}
+        assert m.fingerprint() == a.fingerprint()
+
+    def test_locus_conflict_raises(self, make_catalog):
+        a = make_catalog({"tx1": (100, 200)})
+        b = make_catalog({"tx1": (100, 999)})  # same id, different end
+        with pytest.raises(ValueError, match="different loci"):
+            merge_catalogs([a, b])
+
+    def test_warns_when_no_shared_transcripts(self, make_catalog):
+        a = make_catalog({"tx1": (100, 200)})
+        b = make_catalog({"txZ": (100, 200)})  # disjoint ids (e.g. unharmonised)
+        with pytest.warns(UserWarning, match="share no transcript ids"):
+            merge_catalogs([a, b])
+
+    def test_single_catalog_is_copy(self, make_catalog):
+        a = make_catalog({"tx1": (100, 200)})
+        m = merge_catalogs([a])
+        assert m is not a
+        assert m.fingerprint() == a.fingerprint()

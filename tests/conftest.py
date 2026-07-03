@@ -123,3 +123,57 @@ def minimal_catalog():
         junctions=junctions,
         tx2junctions=tx2junctions,
     )
+
+
+@pytest.fixture
+def make_catalog():
+    """Factory for small single-gene catalogs used by merge/concat tests.
+
+    ``tx``    : ``{tx_id: (start, end)}`` (one exon each, gene ``g1``);
+    ``junc``  : ``{junction_id: (start, end)}``;
+    ``links`` : ``{tx_id: [junction_id, ...]}``.
+    """
+    def _build(tx, junc=None, links=None):
+        junc = junc or {}
+        links = links or {}
+        genes = pd.DataFrame(
+            [{"chrom": "chr1", "start": 1, "end": 10000, "strand": "+",
+              "biotype": "", "name": "G1"}],
+            index=pd.Index(["g1"], name="gene_id"),
+        )
+        transcripts = pd.DataFrame(
+            [{"gene_id": "g1", "chrom": "chr1", "start": s, "end": e,
+              "strand": "+", "biotype": "", "length": e - s + 1, "name": "",
+              "novel": False, "id_base": t, "support_level": ""}
+             for t, (s, e) in tx.items()],
+            index=pd.Index(list(tx), name="tx_id"),
+        )
+        exons = pd.DataFrame(
+            [{"tx_id": t, "exon_number": 1, "chrom": "chr1",
+              "start": s, "end": e, "strand": "+"}
+             for t, (s, e) in tx.items()]
+        )
+        junctions = pd.DataFrame(
+            [{"chrom": "chr1", "start": s, "end": e, "strand": "+",
+              "motif": "", "canonical": False, "novel": False,
+              "gene_id": "g1", "gene_ids_all": "g1",
+              "donor_site": s, "acceptor_site": e}
+             for s, e in junc.values()],
+            index=pd.Index(list(junc), name="junction_id"),
+        )
+        jpos = {j: i for i, j in enumerate(junc)}
+        rows, cols = [], []
+        for i, t in enumerate(tx):
+            for j in links.get(t, []):
+                rows.append(i)
+                cols.append(jpos[j])
+        m = sp.csr_matrix(
+            (np.ones(len(rows), bool), (rows, cols)),
+            shape=(len(tx), len(junc)),
+        )
+        return TranscriptCatalog(
+            genes=genes, transcripts=transcripts, exons=exons,
+            junctions=junctions, tx2junctions=m,
+        )
+
+    return _build

@@ -21,7 +21,7 @@ cat = ld.TranscriptCatalog.from_gtf("annotation.gtf.gz")   # .gtf / .gff / .gz
 | `transcript` / `mRNA` | `transcripts` |
 | `exon` | `exons` |
 | `CDS` | `cds` |
-| `five_prime_utr` / `three_prime_utr` (and `5UTR` / `3UTR`) | `utr` |
+| `five_prime_utr` / `three_prime_utr` (also `five_prime_UTR` / `three_prime_UTR`, `5UTR` / `3UTR`) | `utr` |
 
 Both attribute syntaxes are supported — GTF `key "value"` and GFF3
 `key=value` — and gzipped files are read transparently.
@@ -47,9 +47,10 @@ as placeholders (`"unknown"` / `False`) because deciding them needs a genome
 [`detect_events()`](events.md) for those.
 
 **Fails loud:** malformed lines (wrong field count, non-integer coordinates)
-raise with the offending `path:line`; so do overlapping/unsorted exons and
+raise with the offending `path:line`; so do overlapping exons and
 missing required IDs — a GTF that can't form a valid structure is rejected
-rather than silently mis-parsed.
+rather than silently mis-parsed. (Out-of-order exon lines are *not* an error:
+exons are sorted by `start` per transcript before junctions are derived.)
 
 ## Worked example
 
@@ -62,10 +63,10 @@ G1                    chr1    100  600      +
 --- transcripts ---  gene_id chrom  start  end strand  length    name
 tx1                       G1  chr1    100  600      +     501  G1-201
 
---- exons ---        tx_id  exon_number  start  end
-                       tx1            1    100  200
-                       tx1            2    300  400
-                       tx1            3    500  600
+--- exons ---        tx_id  exon_number chrom  start  end strand
+                       tx1            1  chr1    100  200      +
+                       tx1            2  chr1    300  400      +
+                       tx1            3  chr1    500  600      +
 ```
 
 (`length` is the genomic span `end − start + 1`, not the spliced mRNA length.)

@@ -41,6 +41,30 @@ ldata = ld.LongData({"gene": gene, "transcript": transcript, "junction": junctio
     bugs at assignment time instead of letting them surface as silently wrong
     cross-modality comparisons later.
 
+### Promoting an existing `MuData`
+
+`LongData(mdata)` takes a `MuData` in place of a modality dict. This path is
+stricter than assignment: the modalities must **already** carry their cells in
+the same order, and promotion raises if they do not. It will not reorder them
+for you.
+
+The difference comes from what promotion carries across. `obs`, `obsm`, `obsp`
+and the `obsmap` index all come over from the source unchanged, and every one
+of them is positional. Reordering a modality on the way in would leave those
+pointing at the rows its cells used to occupy — a silent corruption of exactly
+the bookkeeping the invariant exists to protect. Assignment has no such
+baggage: it rebuilds the global indices afterwards, so it can reorder safely.
+
+Reindex the source first when its modalities disagree:
+
+```python
+ref = mdata.mod["gene"].obs_names
+for key in mdata.mod:
+    mdata.mod[key] = mdata.mod[key][ref].copy()
+
+ldata = ld.LongData(mdata)
+```
+
 ## Three additions over `MuData`
 
 | | what | where it lives |

@@ -163,8 +163,9 @@ class LongData(MuData):
         :class:`TranscriptCatalog`.
     ValueError
         Modalities have mismatching cell sets; promotion from a
-        ``MuData`` with non-shared cells; BAM kwargs supplied on an
-        empty object; BAM table fails validation.
+        ``MuData`` whose modalities do not share cells, or share them
+        in a different order; BAM kwargs supplied on an empty object;
+        BAM table fails validation.
     """
 
     def __init__(

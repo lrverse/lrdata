@@ -31,12 +31,54 @@ from .options import _quiet_mudata
 _REQUIRED_BAM_COLUMNS: tuple[str, ...] = ("sample_col", "sample_name", "path")
 
 
+def _assert_modalities_aligned(
+    mod: Mapping[str, AnnData], *, context: str, hint: str = "",
+) -> None:
+    """Raise unless every modality carries the same cells in the same order.
+
+    The single implementation of the shared-cell invariant. ``LongData``
+    pairs cells across modalities **by row position**, which ``MuData``
+    itself does not require — MuData records an ``obsmap`` instead. The
+    invariant is what lets that lookup be skipped, so it has to be
+    checked wherever it could have been broken rather than assumed.
+    """
+    items = [(k, v) for k, v in mod.items() if isinstance(v, AnnData)]
+    if len(items) < 2:
+        return
+    ref_name, ref_ad = items[0]
+    ref = ref_ad.obs_names
+    for name, ad in items[1:]:
+        if ad.obs_names.equals(ref):
+            continue
+        ref_set, cur_set = set(ref), set(ad.obs_names)
+        if ref_set != cur_set:
+            only_ref = sorted(ref_set - cur_set)
+            only_cur = sorted(cur_set - ref_set)
+            raise ValueError(
+                f"{context}: modality {name!r} obs_names disagree with "
+                f"{ref_name!r} — {len(only_ref)} only in {ref_name} "
+                f"(e.g. {only_ref[:3]!r}), {len(only_cur)} only in {name} "
+                f"(e.g. {only_cur[:3]!r}). LongData requires shared cells "
+                f"across modalities.{hint}"
+            )
+        first = next(
+            i for i, (a, b) in enumerate(zip(ref, ad.obs_names)) if a != b
+        )
+        raise ValueError(
+            f"{context}: modality {name!r} holds the same cells as "
+            f"{ref_name!r} but in a different order (first difference at "
+            f"row {first}: {ref[first]!r} vs {ad.obs_names[first]!r}). "
+            f"LongData pairs cells across modalities by position, so the "
+            f"order has to match.{hint}"
+        )
+
+
 class AlignedModDict(ModDict):
     """Modality mapping that enforces ``LongData`` shared-cell invariants.
 
-    Assignments validate cell alignment against existing modalities, reorder
-    silently when only the order differs, and refresh MuData's global indices
-    once under ``pull_on_update=False``.
+    Assignments validate cell alignment against the existing modalities,
+    reorder when only the order differs, and refresh MuData's global
+    indices once under ``pull_on_update=False``.
     """
 
     def __init__(self, owner: "LongData") -> None:
@@ -51,6 +93,16 @@ class AlignedModDict(ModDict):
             )
         existing = {k: v for k, v in dict.items(self) if k != key}
         if existing:
+            # The incoming value is reordered to match an existing modality,
+            # so that modality has to be trustworthy. Picking one out of a
+            # set that already disagrees would drag a correct assignment
+            # into a stale order — silently, and with the choice decided by
+            # dictionary order.
+            _assert_modalities_aligned(
+                existing,
+                context=f"cannot assign modality {key!r}",
+                hint=" Repair the container before assigning into it.",
+            )
             ref_name, ref_ad = next(iter(existing.items()))
             ref = list(ref_ad.obs_names)
             ref_set = set(ref)
@@ -257,29 +309,50 @@ class LongData(MuData):
     def _validate_shared_cells(
         mod: Mapping[str, AnnData],
     ) -> None:
-        """Verify that every modality in a source ``MuData`` shares cells.
+        """Verify a source ``MuData`` satisfies the invariant, cells and order.
 
-        Used on the ``LongData(MuData)`` promotion path.
+        Used on the ``LongData(MuData)`` promotion path. Unlike the mapping
+        path this **rejects** a misordered source rather than reordering it:
+        the promotion carries the source's ``obs`` / ``obsm`` / ``obsp`` /
+        ``obsmap`` across unchanged, and reordering the modalities under
+        them would leave that bookkeeping pointing at the wrong rows.
+        MuData is free to hold modalities in any order — it resolves them
+        through ``obsmap`` — so this is LongData's own requirement to state.
         """
-        items = list(mod.items())
-        if not items:
-            return
-        ref_name, ref_ad = items[0]
-        ref_set = set(ref_ad.obs_names)
-        for name, ad in items[1:]:
-            cur_set = set(ad.obs_names)
-            if cur_set != ref_set:
-                only_in_ref = sorted(ref_set - cur_set)
-                only_in_cur = sorted(cur_set - ref_set)
-                raise ValueError(
-                    f"Cannot promote MuData to LongData: modality "
-                    f"{name!r} obs_names disagree with {ref_name!r} "
-                    f"({len(only_in_ref)} only in {ref_name}, "
-                    f"{len(only_in_cur)} only in {name}). LongData "
-                    f"requires shared cells across modalities; the "
-                    f"source MuData (e.g. axis=-1) does not satisfy "
-                    f"this invariant."
-                )
+        _assert_modalities_aligned(
+            mod,
+            context="cannot promote MuData to LongData",
+            hint=(
+                " Reindex the source modalities to a common cell order "
+                "first, e.g. mdata.mod[k] = mdata.mod[k][ref_names].copy()."
+            ),
+        )
+
+    def update(self, *args, **kwargs) -> None:
+        """Refresh MuData's global indices, then re-check the invariant.
+
+        ``update()`` is the documented step after any low-level ``.mod``
+        mutation, and it is the only place ``LongData`` can notice one:
+        ``AnnData._inplace_subset_obs`` — which ``sclr.pp.filter_cells``
+        calls per modality — never reaches
+        :meth:`AlignedModDict.__setitem__`. Rebuilding the indices without
+        checking would bless a misalignment instead of reporting it.
+
+        The check is inert until ``__init__`` has installed the
+        :class:`AlignedModDict`, so it does not fire on partially-built
+        containers or on views.
+        """
+        super().update(*args, **kwargs)
+        mod = getattr(self, "_mod", None)
+        if isinstance(mod, AlignedModDict):
+            _assert_modalities_aligned(
+                dict(mod),
+                context="LongData modalities are out of alignment",
+                hint=(
+                    " A modality was mutated in place without going through "
+                    "ldata.mod[...] = ...; re-assign it to repair."
+                ),
+            )
 
     @property
     def catalog(self) -> TranscriptCatalog | None:

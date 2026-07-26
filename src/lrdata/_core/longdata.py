@@ -120,8 +120,7 @@ class AlignedModDict(ModDict):
                 value = value[ref].copy()
         dict.__setitem__(self, key, value)
         owner = object.__getattribute__(self, "_owner")
-        with _quiet_mudata():
-            owner.update()
+        owner.update()
 
 
 class LongData(MuData):
@@ -331,6 +330,13 @@ class LongData(MuData):
     def update(self, *args, **kwargs) -> None:
         """Refresh MuData's global indices, then re-check the invariant.
 
+        The refresh runs under ``pull_on_update=False``. That is the
+        semantics ``LongData`` is built on — every call site sets global
+        annotations explicitly, so an implicit modality → global pull
+        would overwrite them — and scoping it here rather than at each
+        caller is what makes it true for ``ldata.update()`` too, not only
+        for the paths that remembered to ask for it.
+
         ``update()`` is the documented step after any low-level ``.mod``
         mutation, and it is the only place ``LongData`` can notice one:
         ``AnnData._inplace_subset_obs`` — which ``sclr.pp.filter_cells``
@@ -342,7 +348,8 @@ class LongData(MuData):
         :class:`AlignedModDict`, so it does not fire on partially-built
         containers or on views.
         """
-        super().update(*args, **kwargs)
+        with _quiet_mudata():
+            super().update(*args, **kwargs)
         mod = getattr(self, "_mod", None)
         if isinstance(mod, AlignedModDict):
             _assert_modalities_aligned(
@@ -518,8 +525,7 @@ class LongData(MuData):
         semantics.
         """
         base = super().copy(filename=filename)
-        with _quiet_mudata():
-            new = type(self)(base)
+        new = type(self)(base)
         if self._catalog is not None:
             new.catalog = self._catalog.copy()
         return new

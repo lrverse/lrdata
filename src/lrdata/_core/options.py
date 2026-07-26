@@ -19,8 +19,11 @@ import mudata
 def _quiet_mudata():
     """Run a block with ``mudata.set_options(pull_on_update=False)``.
 
-    Used internally around every ``MuData.__init__``/``update`` call we
-    invoke.
+    Applied at the only two points that reach MuData's option —
+    :meth:`LongData.__init__` and :meth:`LongData.update` — so callers
+    never have to know the option exists. Anything that mutates a
+    container ends in one of those two, which is what makes the
+    preference above hold for user code as well as for ours.
     """
     with mudata.set_options(pull_on_update=False):
         yield

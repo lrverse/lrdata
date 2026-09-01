@@ -156,3 +156,60 @@ class TestMergeCatalogs:
         m = merge_catalogs([a])
         assert m is not a
         assert_catalogs_equal(m, a)
+
+
+class TestBatchAccessors:
+    def test_transcripts_of_gene(self, minimal_catalog):
+        assert minimal_catalog.transcripts_of_gene("gene1") == ["tx1", "tx2"]
+        with pytest.raises(KeyError):
+            minimal_catalog.transcripts_of_gene("nope")
+
+    def test_exons_of(self, minimal_catalog):
+        out = minimal_catalog.exons_of(["tx2", "tx1"])
+        assert list(out["tx_id"]) == ["tx1", "tx1", "tx1", "tx2", "tx2"]
+        with pytest.raises(KeyError):
+            minimal_catalog.exons_of(["tx1", "ghost"])
+
+    def test_junction_ids_by_coords(self, minimal_catalog):
+        idx = minimal_catalog.junction_ids_by_coords()
+        assert idx[("chr1", 201, 399, "+")] == "chr1:201-399:+"
+        assert len(idx) == 3
+
+
+class TestAnnotate:
+    def test_annotate_transcripts_aligns_and_fills(self, minimal_catalog):
+        import pandas as pd
+
+        minimal_catalog.annotate_transcripts(
+            pd.DataFrame({"flag": [True]}, index=pd.Index(["tx2"], name="tx_id"))
+        )
+        col = minimal_catalog.transcripts["flag"]
+        assert bool(col.loc["tx2"])
+        assert pd.isna(col.loc["tx1"])
+
+    def test_locus_columns_are_protected(self, minimal_catalog):
+        import pandas as pd
+
+        with pytest.raises(ValueError, match="locus"):
+            minimal_catalog.annotate_transcripts(
+                pd.DataFrame({"start": [1]}, index=pd.Index(["tx1"]))
+            )
+
+    def test_unknown_ids_raise(self, minimal_catalog):
+        import pandas as pd
+
+        with pytest.raises(ValueError, match="not in transcripts"):
+            minimal_catalog.annotate_transcripts(
+                pd.DataFrame({"x": [1]}, index=pd.Index(["ghost"]))
+            )
+
+    def test_annotate_junctions(self, minimal_catalog):
+        import pandas as pd
+
+        minimal_catalog.annotate_junctions(
+            pd.DataFrame(
+                {"maxent_5p": [1.0, 2.0, 3.0]},
+                index=minimal_catalog.junctions.index,
+            )
+        )
+        assert list(minimal_catalog.junctions["maxent_5p"]) == [1.0, 2.0, 3.0]

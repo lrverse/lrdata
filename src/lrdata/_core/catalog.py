@@ -16,6 +16,12 @@ _UTR_STRUCT_COLS: tuple[str, ...] = (
     "tx_id", "side", "chrom", "start", "end",
 )
 
+#: Columns that define a feature's genomic identity. Shared ids must agree
+#: on them in :func:`merge_catalogs`; :meth:`TranscriptCatalog.annotate_*`
+#: refuses to overwrite them.
+_LOCUS_COLS: tuple[str, ...] = ("chrom", "start", "end", "strand")
+_TX_LOCUS_COLS: tuple[str, ...] = ("gene_id",) + _LOCUS_COLS
+
 
 class TranscriptCatalog:
     """Structural catalog for long-read transcriptomics.
@@ -200,7 +206,11 @@ class TranscriptCatalog:
         )
 
     def get_exons(self, tx_id: str) -> pd.DataFrame:
-        """All exons of a given transcript, ordered by ``exon_number``."""
+        """All exons of a given transcript, ordered by ``exon_number``.
+
+        For many transcripts at once use :meth:`exons_of` — one scan
+        instead of one per call.
+        """
         if tx_id not in self.transcripts.index:
             raise KeyError(f"{tx_id!r} not in transcripts.")
         out = self.exons[self.exons["tx_id"] == tx_id]
@@ -312,6 +322,87 @@ class TranscriptCatalog:
         row_indices = self.tx2junctions[:, idx].nonzero()[0]
         return list(self.transcripts.index[row_indices])
 
+    def transcripts_of_gene(self, gene_id: str) -> list[str]:
+        """All transcript IDs of a gene, in transcripts-table order."""
+        if gene_id not in self.genes.index:
+            raise KeyError(f"{gene_id!r} not in genes.")
+        mask = self.transcripts["gene_id"] == gene_id
+        return list(self.transcripts.index[mask])
+
+    def exons_of(self, tx_ids: Iterable[str]) -> pd.DataFrame:
+        """Exon rows for several transcripts in one pass.
+
+        The batch counterpart of :meth:`get_exons` — one boolean scan
+        instead of one per transcript, which is what per-gene plotting
+        and coverage tools need. Rows are ordered by ``tx_id`` then
+        ``exon_number`` (when present). Unknown ids raise ``KeyError``.
+        """
+        ids = list(tx_ids)
+        missing = set(ids) - set(self.transcripts.index)
+        if missing:
+            sample = sorted(missing)[:3]
+            raise KeyError(
+                f"{len(missing)} tx_id(s) not in transcripts (e.g. {sample!r})."
+            )
+        out = self.exons[self.exons["tx_id"].isin(ids)]
+        sort_cols = [c for c in ("tx_id", "exon_number") if c in out.columns]
+        return out.sort_values(sort_cols, kind="stable")
+
+    def junction_ids_by_coords(self) -> dict[tuple[str, int, int, str], str]:
+        """``(chrom, start, end, strand) → junction_id`` reverse index.
+
+        A snapshot for batch reverse lookups (e.g. matching CIGAR-derived
+        introns back to catalog junctions); rebuild after mutating the
+        junctions table.
+        """
+        j = self.junctions
+        return {
+            (str(c), int(s), int(e), str(st)): str(jid)
+            for jid, c, s, e, st in zip(
+                j.index, j["chrom"], j["start"], j["end"], j["strand"],
+            )
+        }
+
+    def annotate_transcripts(self, columns: pd.DataFrame) -> None:
+        """Attach annotation columns to :attr:`transcripts`, aligned by tx_id.
+
+        Each column of *columns* (indexed by ``tx_id``) is written onto the
+        transcripts table, reindexed to its full index — ids absent from
+        *columns* get NaN. Locus-identity columns (``gene_id`` / ``chrom``
+        / ``start`` / ``end`` / ``strand``) cannot be overwritten: an
+        annotation API must not be able to move a transcript. Unknown ids
+        in *columns* raise.
+        """
+        self._annotate(self.transcripts, columns, _TX_LOCUS_COLS, "transcripts")
+
+    def annotate_junctions(self, columns: pd.DataFrame) -> None:
+        """Attach annotation columns to :attr:`junctions`, aligned by
+        junction_id — same contract as :meth:`annotate_transcripts`."""
+        self._annotate(self.junctions, columns, _LOCUS_COLS, "junctions")
+
+    @staticmethod
+    def _annotate(
+        table: pd.DataFrame,
+        columns: pd.DataFrame,
+        locus_cols: tuple[str, ...],
+        what: str,
+    ) -> None:
+        bad = [c for c in columns.columns if c in locus_cols]
+        if bad:
+            raise ValueError(
+                f"annotate_{what}: column(s) {bad!r} define the {what} "
+                f"locus and cannot be overwritten through the annotation "
+                f"API."
+            )
+        unknown = columns.index.difference(table.index)
+        if len(unknown):
+            raise ValueError(
+                f"annotate_{what}: {len(unknown)} id(s) not in {what} "
+                f"(e.g. {list(unknown[:3])!r})."
+            )
+        for col in columns.columns:
+            table[col] = columns[col].reindex(table.index)
+
     def copy(self) -> "TranscriptCatalog":
         """Return an independent deep copy.
 
@@ -407,13 +498,9 @@ def merge_catalogs(catalogs: "list[TranscriptCatalog]") -> "TranscriptCatalog":
     if len(cats) == 1:
         return cats[0].copy()
 
-    genes = _union_indexed(cats, "genes", ("chrom", "start", "end", "strand"))
-    transcripts = _union_indexed(
-        cats, "transcripts", ("gene_id", "chrom", "start", "end", "strand"),
-    )
-    junctions = _union_indexed(
-        cats, "junctions", ("chrom", "start", "end", "strand"),
-    )
+    genes = _union_indexed(cats, "genes", _LOCUS_COLS)
+    transcripts = _union_indexed(cats, "transcripts", _TX_LOCUS_COLS)
+    junctions = _union_indexed(cats, "junctions", _LOCUS_COLS)
     exons = _union_children(cats, "exons")
     cds = _union_children(cats, "cds")
     utr = _union_children(cats, "utr")

@@ -30,6 +30,12 @@ from .options import _quiet_mudata
 
 _REQUIRED_BAM_COLUMNS: tuple[str, ...] = ("sample_col", "sample_name", "path")
 
+_CATALOG_TABLE_FOR_MOD: dict[str, str] = {
+    "gene": "genes",
+    "transcript": "transcripts",
+    "junction": "junctions",
+}
+
 
 def _assert_modalities_aligned(
     mod: Mapping[str, AnnData], *, context: str, hint: str = "",
@@ -514,6 +520,105 @@ class LongData(MuData):
         if isinstance(index, str):
             return self._mod[index]
         return type(self)(self, as_view=True, index=index)
+
+    def require(self, name: str) -> AnnData:
+        """The modality by name, or a ``ValueError`` naming what is present.
+
+        ``ldata[name]`` raises a bare ``KeyError``; this is the lookup
+        for code whose caller should be told what the container holds.
+        """
+        if name not in self._mod:
+            raise ValueError(
+                f"modality {name!r} not present in this LongData "
+                f"(have: {sorted(self._mod.keys())})."
+            )
+        return self._mod[name]
+
+    def subset_obs(self, index) -> "LongData":
+        """A new :class:`LongData` holding only the selected cells.
+
+        *index* is anything AnnData-style obs indexing accepts (boolean
+        mask, positions, obs_names). Modalities and global annotations
+        are copied; the catalog is carried by **reference** — it
+        describes the annotation, which subsetting cells does not change
+        — and ``uns`` (including ``bams``) keeps its full tables.
+        """
+        if isinstance(index, str):
+            raise TypeError(
+                "subset_obs selects cells; a modality name goes to "
+                "ldata[name]."
+            )
+        view = self[index]
+        view._catalog = None
+        out = view.copy()
+        out.catalog = self._catalog
+        return out
+
+    def align_to(self, reference: str) -> None:
+        """Reorder every modality to ``mod[reference]``'s cell order.
+
+        The repair primitive for a container whose invariant was broken
+        by a low-level edit: assignment-time validation refuses to act in
+        that state (and would pick an arbitrary reference), so this works
+        below it — every modality's cell *set* is validated first, then
+        the misordered ones are reordered, then the invariant is
+        re-established through :meth:`update`.
+
+        Raises
+        ------
+        ValueError
+            *reference* is absent, or a modality's cells differ from the
+            reference's as a set — a data problem reordering cannot fix.
+        """
+        ref_ad = self.require(reference)
+        ref = list(ref_ad.obs_names)
+        ref_set = set(ref)
+        for name, ad in dict.items(self._mod):
+            cur_set = set(ad.obs_names)
+            if cur_set != ref_set:
+                raise ValueError(
+                    f"align_to: modality {name!r} has "
+                    f"{len(cur_set - ref_set)} cell(s) not in "
+                    f"{reference!r} and {len(ref_set - cur_set)} missing; "
+                    f"repair barcodes upstream first."
+                )
+        for name, ad in list(dict.items(self._mod)):
+            if list(ad.obs_names) != ref:
+                dict.__setitem__(self._mod, name, ad[ref].copy())
+        self.update()
+
+    def mirror_catalog_columns(
+        self, modality: str, columns: Iterable[str],
+    ) -> None:
+        """Copy catalog annotation columns onto a modality's ``var``.
+
+        The catalog and modality ``var`` are separate stores: tools that
+        annotate the catalog do not touch ``var``, and filters that read
+        ``var`` cannot see the catalog. This is the bridge — columns are
+        reindexed by ``var_names``, so features absent from the catalog
+        get NaN.
+        """
+        table_name = _CATALOG_TABLE_FOR_MOD.get(modality)
+        if table_name is None:
+            raise ValueError(
+                f"mirror_catalog_columns: no catalog table backs modality "
+                f"{modality!r} (have: {sorted(_CATALOG_TABLE_FOR_MOD)})."
+            )
+        if self._catalog is None:
+            raise ValueError(
+                "mirror_catalog_columns: this LongData has no catalog."
+            )
+        ad = self.require(modality)
+        table = getattr(self._catalog, table_name)
+        cols = list(columns)
+        missing = [c for c in cols if c not in table.columns]
+        if missing:
+            raise ValueError(
+                f"mirror_catalog_columns: column(s) {missing!r} not in "
+                f"catalog.{table_name}."
+            )
+        for col in cols:
+            ad.var[col] = table[col].reindex(ad.var_names)
 
     def copy(self, filename=None) -> "LongData":
         """Return a deep copy.

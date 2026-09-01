@@ -226,3 +226,75 @@ class TestPromotion:
             mdata = MuData({"a": a, "b": b})
         with pytest.raises(ValueError, match="shared cells"):
             LongData(mdata)
+
+
+class TestContainerPrimitives:
+    def test_require(self, ldata):
+        assert ldata.require("gene") is ldata.mod["gene"]
+        with pytest.raises(ValueError, match="not present"):
+            ldata.require("bogus")
+
+    def test_subset_obs_shares_catalog_and_keeps_uns(
+        self, gene_adata, minimal_catalog,
+    ):
+        import numpy as np
+
+        ldata = LongData(
+            {"gene": gene_adata}, catalog=minimal_catalog, bam_path="/A.bam",
+        )
+        ldata.uns["note"] = {"k": 1}
+        mask = np.zeros(ldata.n_obs, dtype=bool)
+        mask[:2] = True
+        sub = ldata.subset_obs(mask)
+        assert sub.n_obs == 2
+        assert sub.catalog is ldata.catalog
+        assert list(sub.bams["path"]) == ["/A.bam"]
+        assert sub.uns["note"] == {"k": 1}
+        assert ldata.n_obs == 6
+
+    def test_subset_obs_rejects_modality_names(self, ldata):
+        with pytest.raises(TypeError, match="modality name"):
+            ldata.subset_obs("gene")
+
+    def test_align_to_reorders_below_the_invariant(self, ldata):
+        tx = ldata.mod["transcript"]
+        rev = list(reversed(list(tx.obs_names)))
+        dict.__setitem__(ldata.mod, "transcript", tx[rev].copy())
+        ldata.align_to("gene")
+        assert list(ldata.mod["transcript"].obs_names) == list(
+            ldata.mod["gene"].obs_names
+        )
+
+    def test_align_to_set_mismatch_raises(self, ldata):
+        tx = ldata.mod["transcript"]
+        names = list(tx.obs_names)
+        names[0] = "rogue"
+        tx.obs_names = names
+        with pytest.raises(ValueError, match="repair barcodes"):
+            ldata.align_to("gene")
+
+    def test_mirror_catalog_columns(self, cell_names, minimal_catalog):
+        import numpy as np
+        import pandas as pd
+        import scipy.sparse as sp
+        from anndata import AnnData
+
+        tx = AnnData(
+            X=sp.csr_matrix(np.ones((len(cell_names), 2))),
+            obs=pd.DataFrame(index=cell_names),
+            var=pd.DataFrame(index=["tx1", "ghost"]),
+        )
+        ldata = LongData({"transcript": tx}, catalog=minimal_catalog)
+        ldata.mirror_catalog_columns("transcript", ["length"])
+        col = ldata.mod["transcript"].var["length"]
+        assert col.loc["tx1"] == 701
+        assert pd.isna(col.loc["ghost"])
+
+    def test_mirror_requires_known_modality_and_column(
+        self, ldata, minimal_catalog,
+    ):
+        ldata.catalog = minimal_catalog
+        with pytest.raises(ValueError, match="no catalog table"):
+            ldata.mirror_catalog_columns("apa", ["x"])
+        with pytest.raises(ValueError, match="not in catalog"):
+            ldata.mirror_catalog_columns("gene", ["nope"])

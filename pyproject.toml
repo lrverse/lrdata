@@ -40,10 +40,10 @@ dependencies = [
     "scipy>=1.10",
     "h5py>=3.8",
     "zarr>=2.16",
-    "networkx>=3.0",
 ]
 
 [project.optional-dependencies]
+graph = ["networkx>=3.0"]
 test = ["pytest>=7", "pytest-cov>=4"]
 doc = [
     "mkdocs>=1.6",

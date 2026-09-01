@@ -6,7 +6,8 @@ Where [splicing events](events.md) give a *local* view (one junction pair at a
 time), a **splice graph** gives the *global* view of a gene's isoforms at once.
 [`build_splice_graph()`][lrdata.TranscriptCatalog] builds the classical
 representation (Heber et al. 2002) and finds its alternative-splicing
-**bubbles**.
+**bubbles**. It needs the optional `graph` extra —
+`pip install 'lrdata[graph]'` (networkx).
 
 ## The model
 

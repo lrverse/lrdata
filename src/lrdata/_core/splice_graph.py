@@ -18,12 +18,21 @@ For a gene, build a directed graph where:
 A **bubble** is a (source, sink) pair that has ≥2 distinct paths
 between them through the graph. Each bubble represents a local
 alternative-splicing event.
+
+Needs the optional ``graph`` extra (networkx).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from typing import Literal
+
+if find_spec("networkx") is None:
+    raise ImportError(
+        "lrdata's splice-graph view needs the optional dependency "
+        "networkx — install it with: pip install 'lrdata[graph]'"
+    )
 
 import networkx as nx
 import pandas as pd

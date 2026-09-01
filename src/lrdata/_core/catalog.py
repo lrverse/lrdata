@@ -195,6 +195,9 @@ class TranscriptCatalog:
         standardized, quantification-ready event calls (PSI/ΔPSI, genome-wide,
         SUPPA2-comparable), use :meth:`detect_events` instead.
 
+        Needs the optional ``graph`` extra; raises :class:`ImportError`
+        naming it when networkx is not installed.
+
         See :func:`lrdata._core.splice_graph.build_splice_graph`.
         """
         from .splice_graph import build_splice_graph as _impl

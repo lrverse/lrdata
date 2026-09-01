@@ -99,7 +99,7 @@ def concat(
             if bams is not None:
                 item.uns["bams"] = bams
 
-    result = LongData._from_mudata(merged_md, catalog=result_catalog)
+    result = LongData(merged_md, catalog=result_catalog)
     result.uns.pop("bams", None)
 
     merged_bams = _combine_bams(bam_tables)

@@ -187,7 +187,10 @@ class TestUpdateBamPath:
         with pytest.raises(ValueError, match="no column"):
             ldata.update_bam_path("A", "/A.bam")
 
-    def test_no_matching_cells_raises(self, gene_adata):
+    def test_updates_path_for_sample_without_cells(self, gene_adata):
+        """A bams row may tag no current cell (subsets keep the full
+        table); its path must still be repairable."""
         ldata = LongData({"gene": gene_adata}, bam_path="/A.bam")
-        with pytest.raises(ValueError, match="no cell"):
-            ldata.update_bam_path("B", "/B.bam")
+        ldata.bams.loc[len(ldata.bams)] = ["sample_name", "B", "/B.bam"]
+        ldata.update_bam_path("B", "/B2.bam")
+        assert "/B2.bam" in list(ldata.bams["path"])

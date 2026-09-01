@@ -134,7 +134,9 @@ class LongData(MuData):
         an empty container.
     catalog
         Optional :class:`TranscriptCatalog`. Stored on a top-level
-        ``_catalog`` slot, not inside ``uns``.
+        ``_catalog`` slot, not inside ``uns``. When promoting a
+        ``MuData`` / ``LongData``, the source's catalog is preserved
+        (all global annotations are) unless this argument overrides it.
     bam_path
         Optional BAM file path. When provided, populates
         ``obs[sample_col]`` for every cell with ``sample_name`` and
@@ -473,19 +475,15 @@ class LongData(MuData):
         Raises
         ------
         ValueError
-            ``sample_col`` is absent from ``obs``; no cell has
-            ``obs[sample_col] == sample_name``; ``uns["bams"]`` lacks
-            (or has more than one) row for the pair.
+            ``sample_col`` is absent from ``obs``; ``uns["bams"]`` lacks
+            (or has more than one) row for the pair. A row whose sample
+            currently tags no cell is still updatable — views and
+            subsets keep the full table.
         """
         if sample_col not in self.obs.columns:
             raise ValueError(
                 f"update_bam_path: obs has no column {sample_col!r}. "
                 f"Use add_bam(...) for the first registration."
-            )
-        if (self.obs[sample_col] == sample_name).sum() == 0:
-            raise ValueError(
-                f"update_bam_path: no cell has obs[{sample_col!r}] == "
-                f"{sample_name!r}."
             )
         bams = self.uns.get("bams")
         if bams is None:
@@ -530,26 +528,6 @@ class LongData(MuData):
         if self._catalog is not None:
             new.catalog = self._catalog.copy()
         return new
-
-    @classmethod
-    def _from_mudata(
-        cls,
-        mdata: MuData,
-        *,
-        catalog: TranscriptCatalog | None = None,
-    ) -> "LongData":
-        """Promote a ``MuData`` (from ``mudata.concat`` / I/O) to ``LongData``.
-
-        Preserves all global annotations (``obs``, ``var``, ``obsm``,
-        ``varm``, ``obsp``, ``varp``, ``uns``, ``obsmap``, ``varmap``)
-        and attaches the catalog when one is supplied. When the source
-        is already a ``LongData`` with a catalog, that catalog is
-        preserved unless an explicit ``catalog`` argument overrides it.
-        """
-        ldata = cls(mdata)
-        if catalog is not None:
-            ldata.catalog = catalog
-        return ldata
 
     def __repr__(self) -> str:
         lines = [

@@ -80,7 +80,7 @@ def _read_lrdata(group, *, source: str) -> LongData:
     catalog = _read_catalog(group["catalog"]) if "catalog" in group else None
     with _quiet_mudata():
         mu = MuData._init_from_dict_(**d)
-    ldata = LongData._from_mudata(mu, catalog=catalog)
+    ldata = LongData(mu, catalog=catalog)
     _validate_bams(ldata)
     return ldata
 

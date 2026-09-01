@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import warnings
 from pathlib import Path
 from typing import Iterable, Literal
@@ -14,30 +12,8 @@ import scipy.sparse as sp
 
 from .events import EVENT_TYPES
 
-_GENE_STRUCT_COLS: tuple[str, ...] = (
-    "chrom", "start", "end", "strand", "biotype", "name",
-)
-_TX_STRUCT_COLS: tuple[str, ...] = (
-    "gene_id", "chrom", "start", "end", "strand",
-    "biotype", "length", "name", "novel", "id_base", "support_level",
-)
-_EXON_STRUCT_COLS: tuple[str, ...] = (
-    "tx_id", "exon_number", "chrom", "start", "end", "strand",
-)
-_JUNC_STRUCT_COLS: tuple[str, ...] = (
-    "chrom", "start", "end", "strand",
-    "motif", "canonical", "novel",
-    "gene_id", "gene_ids_all", "donor_site", "acceptor_site",
-)
-_CDS_STRUCT_COLS: tuple[str, ...] = (
-    "tx_id", "chrom", "start", "end", "strand", "frame",
-)
 _UTR_STRUCT_COLS: tuple[str, ...] = (
     "tx_id", "side", "chrom", "start", "end",
-)
-_EVENT_STRUCT_COLS: tuple[str, ...] = (
-    "event_type", "gene_id", "alt_region", "strand",
-    "inclusion_junctions", "exclusion_junctions",
 )
 
 
@@ -336,61 +312,6 @@ class TranscriptCatalog:
         row_indices = self.tx2junctions[:, idx].nonzero()[0]
         return list(self.transcripts.index[row_indices])
 
-    def fingerprint(self) -> str:
-        """Return a deterministic SHA256 hex digest of catalog state.
-
-        The hash covers, in this order:
-
-        - the genes / transcripts / exons / junctions / cds / utr /
-          events tables (absent tables are explicitly marked);
-        - per table, the index dtype, name, and values;
-        - per table, structural columns first (in the order declared
-          above), then any remaining columns sorted alphabetically;
-        - the ``tx2junctions`` sparse matrix as shape + indices +
-          indptr + data.
-
-        The hash is stable across Python processes and pandas /
-        scipy minor versions because we never feed pickled / native
-        binary objects to the hasher — only canonical text + bytes
-        derived from per-element Python values.
-        """
-        h = hashlib.sha256()
-        h.update(b"lrdata-catalog:v1\n")
-
-        tables: list[tuple[str, pd.DataFrame | None, tuple[str, ...]]] = [
-            ("genes", self.genes, _GENE_STRUCT_COLS),
-            ("transcripts", self.transcripts, _TX_STRUCT_COLS),
-            ("exons", self.exons, _EXON_STRUCT_COLS),
-            ("junctions", self.junctions, _JUNC_STRUCT_COLS),
-            ("cds", self.cds, _CDS_STRUCT_COLS),
-            ("utr", self.utr, _UTR_STRUCT_COLS),
-            ("events", self.events, _EVENT_STRUCT_COLS),
-        ]
-        for name, df, struct_cols in tables:
-            h.update(b"\n--TABLE:")
-            h.update(name.encode())
-            h.update(b"--\n")
-            if df is None:
-                h.update(b"absent\n")
-                continue
-            h.update(f"shape={df.shape[0]}x{df.shape[1]}\n".encode())
-            _hash_index(h, df.index)
-            present_struct = [c for c in struct_cols if c in df.columns]
-            remaining = sorted(
-                str(c) for c in df.columns if c not in struct_cols
-            )
-            for col in (*present_struct, *remaining):
-                _hash_column(h, col, df[col])
-
-        h.update(b"\n--TX2JUNCTIONS--\n")
-        m = self.tx2junctions
-        h.update(f"shape={m.shape[0]}x{m.shape[1]}\n".encode())
-        h.update(m.indices.astype(np.int64, copy=False).tobytes())
-        h.update(m.indptr.astype(np.int64, copy=False).tobytes())
-        h.update(np.asarray(m.data, dtype=np.uint8).tobytes())
-
-        return h.hexdigest()
-
     def copy(self) -> "TranscriptCatalog":
         """Return an independent deep copy.
 
@@ -453,77 +374,6 @@ def _subtract_inclusive(
         if cur <= ee:
             out.append((cur, ee))
     return out
-
-
-# Object-dtype columns whose inferred content is one of these are hashable
-# directly by ``hash_pandas_object``; anything else object-typed (notably the
-# ``events`` junction-*list* columns) must be canonicalized first.
-_HASHABLE_OBJECT_KINDS = frozenset({"string", "empty", "boolean"})
-
-
-def _hash_values(h: "hashlib._Hash", values: "pd.Series | pd.Index") -> None:
-    """Feed a column/index's values into ``h`` via a vectorized row hash.
-
-    ``pandas.util.hash_pandas_object`` returns one deterministic uint64
-    per row in row order (C-implemented), so ``.tobytes()`` on that
-    array is an order-preserving, dtype-aware digest of the whole column
-    without a per-element Python loop. The value dtype is folded into the
-    header by the callers, and ``hash_pandas_object`` itself hashes
-    numeric vs string content differently, so ``999`` (int) and ``999.0``
-    (float) never collide.
-
-    Dispatch is explicit, not exception-driven: a column is routed to the
-    per-element canonicalizer (``_canon``) only when it is object-dtype
-    *and* its inferred content is not directly hashable — i.e. it holds
-    lists/tuples or mixed types (the ``events`` ``inclusion_junctions`` /
-    ``exclusion_junctions`` columns). Every other column takes the fast
-    path. There is deliberately no ``try/except`` around the fast path:
-    if ``hash_pandas_object`` ever fails on a column routed here, that is
-    a genuine unexpected condition and the error must surface, not be
-    silently absorbed into the canonicalized path.
-    """
-    s = values if isinstance(values, pd.Series) else values.to_series()
-    if s.dtype == object and pd.api.types.infer_dtype(
-        s, skipna=False
-    ) not in _HASHABLE_OBJECT_KINDS:
-        s = s.map(_canon)
-    codes = pd.util.hash_pandas_object(s, index=False).to_numpy()
-    h.update(codes.astype(np.uint64, copy=False).tobytes())
-
-
-def _hash_index(h: "hashlib._Hash", index: pd.Index) -> None:
-    h.update(b"INDEX:name=")
-    h.update(str(index.name).encode())
-    h.update(b" dtype=")
-    h.update(str(index.dtype).encode())
-    h.update(b"\n")
-    _hash_values(h, index)
-
-
-def _hash_column(h: "hashlib._Hash", name: str, series: pd.Series) -> None:
-    h.update(b"COL:")
-    h.update(str(name).encode())
-    h.update(b" dtype=")
-    h.update(str(series.dtype).encode())
-    h.update(b"\n")
-    _hash_values(h, series)
-
-
-def _canon(v) -> str:
-    """Canonical string for one object-column element (list-column fallback).
-
-    Distinguishes ``None`` / ``NaN`` / list-or-tuple / plain scalar so
-    that, e.g., ``None`` and the string ``"None"`` do not collide. Only
-    used for object columns whose elements are not natively hashable by
-    ``hash_pandas_object`` (the event junction-list columns).
-    """
-    if v is None:
-        return "\x00N"
-    if isinstance(v, float) and v != v:
-        return "\x00NAN"
-    if isinstance(v, (list, tuple)):
-        return "\x00L" + json.dumps(list(v), sort_keys=False, default=str)
-    return "\x00S" + str(v)
 
 
 def merge_catalogs(catalogs: "list[TranscriptCatalog]") -> "TranscriptCatalog":

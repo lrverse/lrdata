@@ -1,8 +1,4 @@
-"""Tests for TranscriptCatalog repr, copy, queries, and event detection.
-
-The ``fingerprint()`` contract lives in its own module,
-``tests/test_fingerprint.py``.
-"""
+"""Tests for TranscriptCatalog repr, copy, queries, and event detection."""
 
 from __future__ import annotations
 
@@ -132,14 +128,16 @@ class TestMergeCatalogs:
         # child tables unioned by tx_id
         assert set(m.exons["tx_id"]) == {"tx1", "tx2", "tx3"}
 
-    def test_identical_inputs_preserve_fingerprint(self, make_catalog):
+    def test_identical_inputs_merge_unchanged(
+        self, make_catalog, assert_catalogs_equal,
+    ):
         a = make_catalog(
             {"tx1": (100, 200), "tx2": (300, 400)},
             {"j1": (200, 300)}, {"tx2": ["j1"]},
         )
         m = merge_catalogs([a, a.copy()])
         assert set(m.transcripts.index) == {"tx1", "tx2"}
-        assert m.fingerprint() == a.fingerprint()
+        assert_catalogs_equal(m, a)
 
     def test_locus_conflict_raises(self, make_catalog):
         a = make_catalog({"tx1": (100, 200)})
@@ -153,8 +151,8 @@ class TestMergeCatalogs:
         with pytest.warns(UserWarning, match="share no transcript ids"):
             merge_catalogs([a, b])
 
-    def test_single_catalog_is_copy(self, make_catalog):
+    def test_single_catalog_is_copy(self, make_catalog, assert_catalogs_equal):
         a = make_catalog({"tx1": (100, 200)})
         m = merge_catalogs([a])
         assert m is not a
-        assert m.fingerprint() == a.fingerprint()
+        assert_catalogs_equal(m, a)

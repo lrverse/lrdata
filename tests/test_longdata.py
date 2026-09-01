@@ -130,11 +130,13 @@ class TestCatalogSlot:
         with pytest.raises(TypeError):
             ldata.catalog = {"genes": "x"}
 
-    def test_copy_deep_copies_catalog(self, gene_adata, minimal_catalog):
+    def test_copy_deep_copies_catalog(
+        self, gene_adata, minimal_catalog, assert_catalogs_equal,
+    ):
         ldata = LongData({"gene": gene_adata}, catalog=minimal_catalog)
         cp = ldata.copy()
         assert cp.catalog is not ldata.catalog
-        assert cp.catalog.fingerprint() == ldata.catalog.fingerprint()
+        assert_catalogs_equal(cp.catalog, ldata.catalog)
 
 
 class TestModAssignment:

@@ -58,20 +58,24 @@ class TestBasic:
 
 
 class TestCatalog:
-    def test_both_have_catalog_identity(self, minimal_catalog):
+    def test_both_have_catalog_identity(
+        self, minimal_catalog, assert_catalogs_equal,
+    ):
         a = _make("A", catalog=minimal_catalog)
         b = _make("B", catalog=minimal_catalog)
         merged = concat([a, b], join="outer")
         assert merged.catalog is not None
         # Result is a copy of the shared catalog
         assert merged.catalog is not minimal_catalog
-        assert merged.catalog.fingerprint() == minimal_catalog.fingerprint()
+        assert_catalogs_equal(merged.catalog, minimal_catalog)
 
-    def test_both_have_catalog_fingerprint_match(self, minimal_catalog):
+    def test_merged_distinct_copies_match(
+        self, minimal_catalog, assert_catalogs_equal,
+    ):
         a = _make("A", catalog=minimal_catalog)
         b = _make("B", catalog=minimal_catalog.copy())
         merged = concat([a, b], join="outer")
-        assert merged.catalog.fingerprint() == minimal_catalog.fingerprint()
+        assert_catalogs_equal(merged.catalog, minimal_catalog)
 
     def test_mixed_presence_raises(self, minimal_catalog):
         a = _make("A", catalog=minimal_catalog)

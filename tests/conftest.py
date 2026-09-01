@@ -177,3 +177,22 @@ def make_catalog():
         )
 
     return _build
+
+
+@pytest.fixture
+def assert_catalogs_equal():
+    """Table-by-table catalog equality, strict on dtype and row order."""
+    def _check(a, b):
+        pd.testing.assert_frame_equal(a.genes, b.genes)
+        pd.testing.assert_frame_equal(a.transcripts, b.transcripts)
+        pd.testing.assert_frame_equal(a.exons, b.exons)
+        pd.testing.assert_frame_equal(a.junctions, b.junctions)
+        assert a.tx2junctions.shape == b.tx2junctions.shape
+        assert (a.tx2junctions != b.tx2junctions).nnz == 0
+        for attr in ("cds", "utr", "events"):
+            x, y = getattr(a, attr), getattr(b, attr)
+            assert (x is None) == (y is None)
+            if x is not None:
+                pd.testing.assert_frame_equal(x, y)
+
+    return _check

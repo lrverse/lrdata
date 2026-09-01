@@ -22,14 +22,14 @@ class TestH5LR:
         assert list(ldata2.bams["path"]) == ["/A.bam"]
 
     def test_round_trip_with_catalog(
-        self, gene_adata, minimal_catalog, tmp_path,
+        self, gene_adata, minimal_catalog, tmp_path, assert_catalogs_equal,
     ):
         ldata = LongData({"gene": gene_adata}, catalog=minimal_catalog)
         p = tmp_path / "test.h5lr"
         write_h5lr(p, ldata)
         ldata2 = read_h5lr(p)
         assert ldata2.catalog is not None
-        assert ldata2.catalog.fingerprint() == minimal_catalog.fingerprint()
+        assert_catalogs_equal(ldata2.catalog, minimal_catalog)
 
     def test_round_trip_with_events(
         self, gene_adata, minimal_catalog, tmp_path,
@@ -99,10 +99,9 @@ class TestZarr:
         assert list(ldata2.bams["path"]) == ["/A.bam"]
 
     def test_round_trip_with_catalog(
-        self, gene_adata, minimal_catalog, tmp_path,
+        self, gene_adata, minimal_catalog, tmp_path, assert_catalogs_equal,
     ):
         ldata = LongData({"gene": gene_adata}, catalog=minimal_catalog)
         p = tmp_path / "test.zarr"
         write_zarr(p, ldata)
-        ldata2 = read_zarr(p)
-        assert ldata2.catalog.fingerprint() == minimal_catalog.fingerprint()
+        assert_catalogs_equal(read_zarr(p).catalog, minimal_catalog)

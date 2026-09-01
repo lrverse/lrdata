@@ -130,6 +130,15 @@ def test_event_types_is_public():
     assert EVENT_TYPES == ("SE", "A5SS", "A3SS", "RI", "MX", "AF", "AL")
 
 
+def _events_from_gtf(tmp_path, text, types):
+    gtf = tmp_path / "events.gtf"
+    gtf.write_text(textwrap.dedent(text))
+    t = parse_gtf(gtf)
+    return detect_events(
+        t["transcripts"], t["exons"], t["junctions"], types=types,
+    )
+
+
 class TestEvents:
     def test_unknown_event_type_raises(self, minimal_catalog):
         with pytest.raises(ValueError, match="Unknown"):
@@ -148,7 +157,108 @@ class TestEvents:
             types=["SE"],
         )
         assert len(events) == 1
-        assert events.iloc[0]["event_type"] == "SE"
+        ev = events.iloc[0]
+        assert ev["event_type"] == "SE"
+        assert (ev["alt_start"], ev["alt_end"]) == (400, 500)
+        assert ev["inclusion_junctions"] == ["chr1:201-399:+", "chr1:501-699:+"]
+        assert ev["exclusion_junctions"] == ["chr1:201-699:+"]
+
+    def test_detects_a5ss(self, tmp_path):
+        ev = _events_from_gtf(tmp_path, """\
+            chr1	t	gene	100	500	.	+	.	gene_id "G";
+            chr1	t	transcript	100	500	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	100	200	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	400	500	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	transcript	100	500	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	100	300	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	400	500	.	+	.	gene_id "G"; transcript_id "t2";
+            """, ["A5SS"])
+        assert len(ev) == 1
+        e = ev.iloc[0]
+        assert (e["alt_start"], e["alt_end"]) == (201, 300)
+        assert e["inclusion_junctions"] == ["chr1:201-399:+"]
+        assert e["exclusion_junctions"] == ["chr1:301-399:+"]
+
+    def test_detects_a3ss(self, tmp_path):
+        ev = _events_from_gtf(tmp_path, """\
+            chr1	t	gene	100	500	.	+	.	gene_id "G";
+            chr1	t	transcript	100	500	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	100	200	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	400	500	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	transcript	100	500	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	100	200	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	300	500	.	+	.	gene_id "G"; transcript_id "t2";
+            """, ["A3SS"])
+        assert len(ev) == 1
+        e = ev.iloc[0]
+        assert (e["alt_start"], e["alt_end"]) == (300, 399)
+        assert e["inclusion_junctions"] == ["chr1:201-299:+"]
+        assert e["exclusion_junctions"] == ["chr1:201-399:+"]
+
+    def test_detects_ri(self, tmp_path):
+        ev = _events_from_gtf(tmp_path, """\
+            chr1	t	gene	100	500	.	+	.	gene_id "G";
+            chr1	t	transcript	100	500	.	+	.	gene_id "G"; transcript_id "sp";
+            chr1	t	exon	100	200	.	+	.	gene_id "G"; transcript_id "sp";
+            chr1	t	exon	400	500	.	+	.	gene_id "G"; transcript_id "sp";
+            chr1	t	transcript	100	500	.	+	.	gene_id "G"; transcript_id "ret";
+            chr1	t	exon	100	500	.	+	.	gene_id "G"; transcript_id "ret";
+            """, ["RI"])
+        assert len(ev) == 1
+        e = ev.iloc[0]
+        assert (e["alt_start"], e["alt_end"]) == (201, 399)
+        assert e["inclusion_junctions"] == []
+        assert e["exclusion_junctions"] == ["chr1:201-399:+"]
+
+    def test_detects_mx(self, tmp_path):
+        ev = _events_from_gtf(tmp_path, """\
+            chr1	t	gene	100	1000	.	+	.	gene_id "G";
+            chr1	t	transcript	100	1000	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	100	200	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	300	400	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	900	1000	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	transcript	100	1000	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	100	200	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	600	700	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	900	1000	.	+	.	gene_id "G"; transcript_id "t2";
+            """, ["MX"])
+        assert len(ev) == 1
+        e = ev.iloc[0]
+        assert (e["alt_start"], e["alt_end"]) == (300, 700)
+        assert e["inclusion_junctions"] == ["chr1:201-299:+", "chr1:401-899:+"]
+        assert e["exclusion_junctions"] == ["chr1:201-599:+", "chr1:701-899:+"]
+
+    def test_detects_af(self, tmp_path):
+        ev = _events_from_gtf(tmp_path, """\
+            chr1	t	gene	100	600	.	+	.	gene_id "G";
+            chr1	t	transcript	100	600	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	100	200	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	500	600	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	transcript	300	600	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	300	400	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	500	600	.	+	.	gene_id "G"; transcript_id "t2";
+            """, ["AF"])
+        assert len(ev) == 1
+        e = ev.iloc[0]
+        assert (e["alt_start"], e["alt_end"]) == (100, 400)
+        assert e["inclusion_junctions"] == ["chr1:201-499:+"]
+        assert e["exclusion_junctions"] == ["chr1:401-499:+"]
+
+    def test_detects_al(self, tmp_path):
+        ev = _events_from_gtf(tmp_path, """\
+            chr1	t	gene	100	900	.	+	.	gene_id "G";
+            chr1	t	transcript	100	600	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	100	200	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	500	600	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	transcript	100	900	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	100	200	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	800	900	.	+	.	gene_id "G"; transcript_id "t2";
+            """, ["AL"])
+        assert len(ev) == 1
+        e = ev.iloc[0]
+        assert (e["alt_start"], e["alt_end"]) == (500, 900)
+        assert e["inclusion_junctions"] == ["chr1:201-499:+"]
+        assert e["exclusion_junctions"] == ["chr1:201-799:+"]
 
 
 class TestSpliceGraph:

@@ -91,15 +91,15 @@ def minimal_catalog():
     j_data = [
         {"chrom": "chr1", "start": 201, "end": 399, "strand": "+",
          "motif": "unknown", "canonical": False, "novel": False,
-         "gene_id": "gene1", "gene_ids_all": "gene1",
+         "gene_id": "gene1", "gene_ids_all": ["gene1"],
          "donor_site": 201, "acceptor_site": 399},
         {"chrom": "chr1", "start": 501, "end": 699, "strand": "+",
          "motif": "unknown", "canonical": False, "novel": False,
-         "gene_id": "gene1", "gene_ids_all": "gene1",
+         "gene_id": "gene1", "gene_ids_all": ["gene1"],
          "donor_site": 501, "acceptor_site": 699},
         {"chrom": "chr1", "start": 201, "end": 699, "strand": "+",
          "motif": "unknown", "canonical": False, "novel": False,
-         "gene_id": "gene1", "gene_ids_all": "gene1",
+         "gene_id": "gene1", "gene_ids_all": ["gene1"],
          "donor_site": 201, "acceptor_site": 699},
     ]
     junctions = pd.DataFrame(
@@ -156,7 +156,7 @@ def make_catalog():
         junctions = pd.DataFrame(
             [{"chrom": "chr1", "start": s, "end": e, "strand": "+",
               "motif": "", "canonical": False, "novel": False,
-              "gene_id": "g1", "gene_ids_all": "g1",
+              "gene_id": "g1", "gene_ids_all": ["g1"],
               "donor_site": s, "acceptor_site": e}
              for s, e in junc.values()],
             index=pd.Index(list(junc), name="junction_id"),

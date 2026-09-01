@@ -444,14 +444,14 @@ def _build_junctions(
                     "canonical": False,
                     "novel": False,
                     "gene_id": gid,
-                    "gene_ids_all": gid,
+                    "gene_ids_all": [gid],
                     "donor_site": int(donor),
                     "acceptor_site": int(acceptor),
                 }
             else:
-                existing = junction_rows[jid]["gene_ids_all"]
-                if gid not in str(existing).split("|"):
-                    junction_rows[jid]["gene_ids_all"] = f"{existing}|{gid}"
+                gene_ids = junction_rows[jid]["gene_ids_all"]
+                if gid not in gene_ids:
+                    gene_ids.append(gid)
             tx_to_junctions[tid].append(jid)
 
     junctions = pd.DataFrame.from_dict(junction_rows, orient="index")

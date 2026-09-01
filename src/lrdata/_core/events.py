@@ -109,7 +109,7 @@ def detect_events(
                 jrow["strand"],
             )
             junc_id_by_key[key] = jid
-            for g in str(jrow["gene_ids_all"]).split("|"):
+            for g in jrow["gene_ids_all"]:
                 junc_set_by_gene[g].add(key)
 
     rows: list[dict[str, object]] = []
@@ -180,7 +180,9 @@ def detect_events(
     columns = [
         "event_type",
         "gene_id",
-        "alt_region",
+        "chrom",
+        "alt_start",
+        "alt_end",
         "strand",
         "inclusion_junctions",
         "exclusion_junctions",
@@ -231,7 +233,9 @@ def _detect_se(
                 "event_id": event_id,
                 "event_type": "SE",
                 "gene_id": gene_id,
-                "alt_region": f"{chrom}:{e_start}-{e_end}",
+                "chrom": chrom,
+                "alt_start": e_start,
+                "alt_end": e_end,
                 "strand": strand,
                 "inclusion_junctions": [
                     junc_id_by_key[incl1], junc_id_by_key[incl2],
@@ -277,7 +281,9 @@ def _detect_alt_ss(
                     "event_id": event_id,
                     "event_type": end_event,
                     "gene_id": gene_id,
-                    "alt_region": f"{c}:{a}-{b - 1}",
+                    "chrom": c,
+                    "alt_start": a,
+                    "alt_end": b - 1,
                     "strand": st,
                     "inclusion_junctions": [j_a],
                     "exclusion_junctions": [j_b],
@@ -300,7 +306,9 @@ def _detect_alt_ss(
                     "event_id": event_id,
                     "event_type": start_event,
                     "gene_id": gene_id,
-                    "alt_region": f"{c}:{a + 1}-{b}",
+                    "chrom": c,
+                    "alt_start": a + 1,
+                    "alt_end": b,
                     "strand": st,
                     "inclusion_junctions": [j_a],
                     "exclusion_junctions": [j_b],
@@ -348,7 +356,9 @@ def _detect_ri(
                     "event_id": event_id,
                     "event_type": "RI",
                     "gene_id": gene_id,
-                    "alt_region": f"{chrom}:{j_start}-{j_end}",
+                    "chrom": chrom,
+                    "alt_start": j_start,
+                    "alt_end": j_end,
                     "strand": strand,
                     "inclusion_junctions": [],
                     "exclusion_junctions": [
@@ -413,7 +423,9 @@ def _detect_mx(
                 "event_id": event_id,
                 "event_type": "MX",
                 "gene_id": gene_id,
-                "alt_region": f"{chrom}:{m1[0]}-{m2[1]}",
+                "chrom": chrom,
+                "alt_start": m1[0],
+                "alt_end": m2[1],
                 "strand": strand,
                 "inclusion_junctions": [j_m1_in, j_m1_out],
                 "exclusion_junctions": [j_m2_in, j_m2_out],
@@ -470,7 +482,9 @@ def _detect_af(
                 "event_id": event_id,
                 "event_type": "AF",
                 "gene_id": gene_id,
-                "alt_region": f"{chrom}:{min(f1[0], f2[0])}-{max(f1[1], f2[1])}",
+                "chrom": chrom,
+                "alt_start": min(f1[0], f2[0]),
+                "alt_end": max(f1[1], f2[1]),
                 "strand": strand,
                 "inclusion_junctions": [j1],
                 "exclusion_junctions": [j2],
@@ -527,7 +541,9 @@ def _detect_al(
                 "event_id": event_id,
                 "event_type": "AL",
                 "gene_id": gene_id,
-                "alt_region": f"{chrom}:{min(l1[0], l2[0])}-{max(l1[1], l2[1])}",
+                "chrom": chrom,
+                "alt_start": min(l1[0], l2[0]),
+                "alt_end": max(l1[1], l2[1]),
                 "strand": strand,
                 "inclusion_junctions": [j1],
                 "exclusion_junctions": [j2],

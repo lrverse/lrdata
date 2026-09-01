@@ -39,10 +39,10 @@ Take a gene with two isoforms — `tx1` keeps the middle exon, `tx2` skips it
 returns:
 
 ```text
-event_id                          event_type  alt_region    inclusion_junctions               exclusion_junctions
-G1;SE:chr1:200-300:400-500:+      SE          chr1:300-400  [chr1:201-299:+, chr1:401-499:+]  [chr1:201-499:+]
-G1;A5SS:chr1:200-500:400-500:+    A5SS        chr1:201-400  [chr1:201-499:+]                  [chr1:401-499:+]
-G1;A3SS:chr1:200-300:200-500:+    A3SS        chr1:300-499  [chr1:201-299:+]                  [chr1:201-499:+]
+event_id                          event_type  alt_start  alt_end  inclusion_junctions               exclusion_junctions
+G1;SE:chr1:200-300:400-500:+      SE                300      400  [chr1:201-299:+, chr1:401-499:+]  [chr1:201-499:+]
+G1;A5SS:chr1:200-500:400-500:+    A5SS              201      400  [chr1:201-499:+]                  [chr1:401-499:+]
+G1;A3SS:chr1:200-300:200-500:+    A3SS              300      499  [chr1:201-299:+]                  [chr1:201-499:+]
 ```
 
 The **SE** call is the obvious one: include the cassette exon via
@@ -65,8 +65,9 @@ cat.detect_events(min_transcripts_per_gene=3)   # require ≥3 isoforms per gene
 ```
 
 The result is stored on `cat.events` (columns: `event_type`, `gene_id`,
-`alt_region`, `strand`, `inclusion_junctions`, `exclusion_junctions`) and is
-re-computed each time you call it.
+`chrom`, `alt_start`, `alt_end`, `strand`, `inclusion_junctions`,
+`exclusion_junctions` — the alternative region as typed integer bounds)
+and is re-computed each time you call it.
 
 ## Next
 

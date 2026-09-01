@@ -24,7 +24,10 @@ from .catalog import TranscriptCatalog
 from .longdata import LongData, _validate_bams
 from .options import _quiet_mudata
 
-_EVENT_LIST_COLS: tuple[str, ...] = ("inclusion_junctions", "exclusion_junctions")
+_LIST_COLS: dict[str, tuple[str, ...]] = {
+    "events": ("inclusion_junctions", "exclusion_junctions"),
+    "junctions": ("gene_ids_all",),
+}
 
 
 @contextmanager
@@ -272,7 +275,9 @@ def _write_catalog(group, catalog: TranscriptCatalog, **kwargs: Any) -> None:
     )
     write_elem(group, "exons", catalog.exons, dataset_kwargs=dataset_kwargs)
     write_elem(
-        group, "junctions", catalog.junctions, dataset_kwargs=dataset_kwargs,
+        group, "junctions",
+        _encode_list_cols(catalog.junctions, _LIST_COLS["junctions"]),
+        dataset_kwargs=dataset_kwargs,
     )
     if catalog.cds is not None:
         write_elem(group, "cds", catalog.cds, dataset_kwargs=dataset_kwargs)
@@ -281,7 +286,7 @@ def _write_catalog(group, catalog: TranscriptCatalog, **kwargs: Any) -> None:
     if catalog.events is not None:
         write_elem(
             group, "events",
-            _encode_events_for_write(catalog.events),
+            _encode_list_cols(catalog.events, _LIST_COLS["events"]),
             dataset_kwargs=dataset_kwargs,
         )
     write_elem(
@@ -290,43 +295,57 @@ def _write_catalog(group, catalog: TranscriptCatalog, **kwargs: Any) -> None:
     )
 
 
-def _encode_events_for_write(events: pd.DataFrame) -> pd.DataFrame:
-    """JSON-encode list-of-string columns so ``anndata.io`` can write them.
+def _encode_list_cols(df: pd.DataFrame, cols: tuple[str, ...]) -> pd.DataFrame:
+    """JSON-encode list-valued columns so ``anndata.io`` can write them.
 
-    ``catalog.events`` holds Python lists in ``inclusion_junctions`` /
-    ``exclusion_junctions`` — anndata's vlen-string writer can't
-    convert them. We round-trip them through JSON.
+    The catalog holds Python lists in ``events.inclusion_junctions`` /
+    ``exclusion_junctions`` and ``junctions.gene_ids_all`` — anndata's
+    vlen-string writer can't convert them. Cells are normalised through
+    :func:`_decode_list_cell` first, so a legacy value already in memory
+    is written correctly rather than corrupted.
     """
-    out = events.copy()
-    for col in _EVENT_LIST_COLS:
+    out = df.copy()
+    for col in cols:
         if col in out.columns:
-            out[col] = out[col].map(
-                lambda v: json.dumps(list(v)) if v is not None else "[]"
-            )
+            out[col] = out[col].map(lambda v: json.dumps(_decode_list_cell(v)))
     return out
 
 
-def _decode_events_after_read(events: pd.DataFrame) -> pd.DataFrame:
-    """Reverse of :func:`_encode_events_for_write`."""
-    out = events.copy()
-    for col in _EVENT_LIST_COLS:
+def _decode_list_cols(df: pd.DataFrame, cols: tuple[str, ...]) -> pd.DataFrame:
+    """Reverse of :func:`_encode_list_cols`.
+
+    Also migrates stores written before ``gene_ids_all`` became
+    list-valued: a legacy pipe-joined string decodes to its token list.
+    """
+    out = df.copy()
+    for col in cols:
         if col in out.columns:
-            out[col] = out[col].map(
-                lambda s: json.loads(s) if isinstance(s, str) and s else []
-            )
+            out[col] = out[col].map(_decode_list_cell)
     return out
+
+
+def _decode_list_cell(v) -> list:
+    if isinstance(v, list):
+        return v
+    if isinstance(v, str) and v.startswith("["):
+        return json.loads(v)
+    if isinstance(v, str) and v:
+        return v.split("|")
+    return []
 
 
 def _read_catalog(group) -> TranscriptCatalog:
     genes = read_elem(group["genes"])
     transcripts = read_elem(group["transcripts"])
     exons = read_elem(group["exons"])
-    junctions = read_elem(group["junctions"])
+    junctions = _decode_list_cols(
+        read_elem(group["junctions"]), _LIST_COLS["junctions"],
+    )
     tx2junctions = read_elem(group["tx2junctions"])
     cds = read_elem(group["cds"]) if "cds" in group else None
     utr = read_elem(group["utr"]) if "utr" in group else None
     events = (
-        _decode_events_after_read(read_elem(group["events"]))
+        _decode_list_cols(read_elem(group["events"]), _LIST_COLS["events"])
         if "events" in group
         else None
     )

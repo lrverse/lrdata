@@ -105,3 +105,15 @@ class TestZarr:
         p = tmp_path / "test.zarr"
         write_zarr(p, ldata)
         assert_catalogs_equal(read_zarr(p).catalog, minimal_catalog)
+
+
+class TestListColumnCodec:
+    def test_legacy_and_current_cells_decode(self):
+        from lrdata._core.io import _decode_list_cell
+
+        assert _decode_list_cell(["a", "b"]) == ["a", "b"]
+        assert _decode_list_cell('["a", "b"]') == ["a", "b"]
+        assert _decode_list_cell("a|b") == ["a", "b"]
+        assert _decode_list_cell("a") == ["a"]
+        assert _decode_list_cell("") == []
+        assert _decode_list_cell(float("nan")) == []

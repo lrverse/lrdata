@@ -85,6 +85,24 @@ ldata.catalog = ld.TranscriptCatalog.from_gtf("annotation.gtf")
 ldata.add_bam("/data/sample_A.bam", sample_name="A")
 ```
 
+## Container methods
+
+Beyond the MuData surface, four primitives cover what downstream code
+otherwise re-implements:
+
+```python
+ldata.require("transcript")     # modality, or ValueError naming what exists
+sub = ldata.subset_obs(mask)    # cells-only subset (mask, positions, or names)
+ldata.align_to("gene")          # repair: reorder every modality to a reference
+ldata.mirror_catalog_columns("transcript", ["sqanti_category"])
+```
+
+`subset_obs` copies modalities and global annotations but carries the
+catalog **by reference** — annotation is unaffected by cell subsetting —
+and keeps the full `uns["bams"]` table, matching view semantics.
+`align_to` works below the assignment invariant (which refuses to act on
+an already-broken container) and re-establishes it on the way out.
+
 ## The lrdata / scLR boundary
 
 lrdata is *only the container*: the data structure, its invariants, and IO.

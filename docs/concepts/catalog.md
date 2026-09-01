@@ -49,6 +49,23 @@ cat.get_utr("tx1")          # UTR rows (derived if no explicit table)
 cat.get_junctions("tx1")    # list of junction_ids the transcript uses
 ```
 
+Batch shapes serve loops and per-gene tools — one scan instead of one per
+transcript:
+
+```python
+cat.transcripts_of_gene("G1")     # tx ids of a gene, in table order
+cat.exons_of(["tx1", "tx2"])      # exon rows for many transcripts at once
+cat.junction_ids_by_coords()      # (chrom, start, end, strand) → junction_id
+```
+
+Annotation columns are written through the annotation API — aligned by id,
+with the locus-identity columns protected from overwrite:
+
+```python
+cat.annotate_transcripts(df)      # df indexed by tx_id
+cat.annotate_junctions(scores)    # scores indexed by junction_id
+```
+
 Two methods turn the structure into analysis objects:
 
 ```python

@@ -70,8 +70,8 @@ class TranscriptCatalog:
         ``tx2junctions`` is not a scipy.sparse matrix.
     ValueError
         ``tx2junctions`` shape inconsistent with the transcript /
-        junction tables, or ``transcripts.gene_id`` references unknown
-        gene IDs.
+        junction tables, ``transcripts.gene_id`` references unknown
+        gene IDs, or ``exons.tx_id`` references unknown transcript IDs.
     """
 
     def __init__(
@@ -120,6 +120,15 @@ class TranscriptCatalog:
                 f"{len(missing_genes)} gene_id(s) in transcripts not "
                 f"present in genes table (e.g. {sample!r})."
             )
+
+        if len(self.exons):
+            missing_tx = set(self.exons["tx_id"]) - set(self.transcripts.index)
+            if missing_tx:
+                sample = sorted(missing_tx)[:3]
+                raise ValueError(
+                    f"{len(missing_tx)} tx_id(s) in exons not present in "
+                    f"transcripts table (e.g. {sample!r})."
+                )
 
     @classmethod
     def from_gtf(cls, path: str | Path) -> "TranscriptCatalog":

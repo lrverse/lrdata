@@ -17,13 +17,17 @@ cat = ld.TranscriptCatalog.from_gtf("annotation.gtf.gz")   # .gtf / .gff / .gz
 
 | feature line | → table |
 |---|---|
-| `gene` | `genes` |
-| `transcript` / `mRNA` | `transcripts` |
+| any top-level `*gene` (`gene`, `ncRNA_gene`, `pseudogene`, …) | `genes` |
+| `transcript` / `mRNA` — and, in GFF3, any other `ID` + `Parent` child of a gene (`lnc_RNA`, `miRNA`, `pseudogenic_transcript`, …) | `transcripts` |
 | `exon` | `exons` |
 | `CDS` | `cds` |
 | `five_prime_utr` / `three_prime_utr` (also `five_prime_UTR` / `three_prime_UTR`, `5UTR` / `3UTR`) | `utr` |
 
-Both attribute syntaxes are supported — GTF `key "value"` and GFF3
+Gene- and transcript-level records are recognised **structurally** rather
+than by an SO-term whitelist — matching literal names would silently drop
+every non-coding transcript. GFF3 namespace prefixes (`gene:` /
+`transcript:`) are stripped, so ids match their GTF spelling. Both
+attribute syntaxes are supported — GTF `key "value"` and GFF3
 `key=value` — and gzipped files are read transparently.
 
 ## What it adds, fixes, and ignores
@@ -40,8 +44,10 @@ adjacency — they are **not** features in the GTF. See
   isoforms; `id_base` strips a version suffix; `support_level` is captured when
   present.
 
-**Ignores:** feature types other than the six above, and attributes beyond
-id / name / biotype / support-level. Junction `motif` and `canonical` are left
+**Ignores:** feature types outside the table above, and attributes beyond
+id / name / biotype / support-level. Exon/CDS/UTR rows whose parent never
+resolves to a transcript-level record are dropped with a warning stating
+how many. Junction `motif` and `canonical` are left
 as placeholders (`"unknown"` / `False`) because deciding them needs a genome
 **FASTA**, which a GTF cannot provide. Splicing `events` are not parsed — call
 [`detect_events()`](events.md) for those.

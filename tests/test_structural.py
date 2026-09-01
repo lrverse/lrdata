@@ -24,6 +24,25 @@ _HAPPY_GTF = textwrap.dedent(
     """
 )
 
+# Ensembl-style GFF3: namespaced ids, SO gene/transcript types beyond the
+# coding pair (ncRNA_gene / lnc_RNA, pseudogene / pseudogenic_transcript).
+_ENSEMBL_GFF3 = textwrap.dedent(
+    """\
+    ##gff-version 3
+    chr1	e	gene	100	800	.	+	.	ID=gene:EG1;Name=Alpha;biotype=protein_coding
+    chr1	e	mRNA	100	800	.	+	.	ID=transcript:ET1;Parent=gene:EG1;biotype=protein_coding
+    chr1	e	exon	100	200	.	+	.	Parent=transcript:ET1
+    chr1	e	exon	700	800	.	+	.	Parent=transcript:ET1
+    chr1	e	ncRNA_gene	2000	2800	.	-	.	ID=gene:EG2;Name=Mhrt;biotype=lncRNA
+    chr1	e	lnc_RNA	2000	2800	.	-	.	ID=transcript:ET2;Parent=gene:EG2;biotype=lncRNA
+    chr1	e	exon	2000	2100	.	-	.	Parent=transcript:ET2
+    chr1	e	exon	2700	2800	.	-	.	Parent=transcript:ET2
+    chr1	e	pseudogene	5000	5400	.	+	.	ID=gene:EG3;Name=Ps1
+    chr1	e	pseudogenic_transcript	5000	5400	.	+	.	ID=transcript:ET3;Parent=gene:EG3
+    chr1	e	exon	5000	5400	.	+	.	Parent=transcript:ET3
+    """
+)
+
 
 class TestGTF:
     def test_happy_path(self, tmp_path):
@@ -54,6 +73,61 @@ class TestGTF:
         )
         with pytest.raises(ValueError, match="transcript_id"):
             parse_gtf(gtf)
+
+    def test_gff3_structural_transcripts_and_prefix_stripping(self, tmp_path):
+        gff = tmp_path / "ens.gff3"
+        gff.write_text(_ENSEMBL_GFF3)
+        t = parse_gtf(gff)
+        assert set(t["genes"].index) == {"EG1", "EG2", "EG3"}
+        assert set(t["transcripts"].index) == {"ET1", "ET2", "ET3"}
+        assert t["transcripts"].loc["ET2", "gene_id"] == "EG2"
+        assert t["transcripts"].loc["ET2", "biotype"] == "lncRNA"
+        assert t["genes"].loc["EG2", "name"] == "Mhrt"
+        assert len(t["exons"]) == 5
+        # the lncRNA's junction is derived and keyed intronic-inclusive
+        assert "chr1:2101-2699:-" in t["junctions"].index
+
+    def test_gff3_unresolvable_children_warn_and_drop(self, tmp_path):
+        gff = tmp_path / "ghost.gff3"
+        gff.write_text(
+            _ENSEMBL_GFF3
+            + "chr1\te\texon\t9000\t9100\t.\t+\t.\tParent=transcript:GHOST\n"
+        )
+        with pytest.warns(UserWarning, match="dropped 1"):
+            t = parse_gtf(gff)
+        assert "GHOST" not in set(t["exons"]["tx_id"])
+
+
+class TestCatalogValidation:
+    def test_orphan_exon_tx_raises(self, minimal_catalog):
+        import pandas as pd
+
+        from lrdata import TranscriptCatalog
+
+        exons = pd.concat(
+            [
+                minimal_catalog.exons,
+                pd.DataFrame([{
+                    "tx_id": "ghost", "exon_number": 1, "chrom": "chr1",
+                    "start": 1, "end": 10, "strand": "+",
+                }]),
+            ],
+            ignore_index=True,
+        )
+        with pytest.raises(ValueError, match="exons"):
+            TranscriptCatalog(
+                genes=minimal_catalog.genes,
+                transcripts=minimal_catalog.transcripts,
+                exons=exons,
+                junctions=minimal_catalog.junctions,
+                tx2junctions=minimal_catalog.tx2junctions,
+            )
+
+
+def test_event_types_is_public():
+    from lrdata import EVENT_TYPES
+
+    assert EVENT_TYPES == ("SE", "A5SS", "A3SS", "RI", "MX", "AF", "AL")
 
 
 class TestEvents:

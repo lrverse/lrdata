@@ -1,9 +1,21 @@
-"""GTF / GFF parsing for :class:`TranscriptCatalog` construction."""
+"""GTF / GFF3 parsing for :class:`TranscriptCatalog` construction.
+
+GTF rows are recognised by their attribute keys (``gene_id`` /
+``transcript_id``). GFF3 rows are recognised *structurally*: any
+top-level ``*gene`` record is a gene (``gene``, ``ncRNA_gene``,
+``pseudogene``, …), and any other ``ID`` + ``Parent`` record whose
+parent is a gene is a transcript (``mRNA``, ``lnc_RNA``, ``miRNA``,
+``pseudogenic_transcript``, …) — matching literal feature names instead
+would silently drop every non-coding transcript. GFF3 namespace
+prefixes (``gene:`` / ``transcript:``) are stripped so ids match their
+GTF spelling.
+"""
 
 from __future__ import annotations
 
 import gzip
 import re
+import warnings
 from collections import defaultdict
 from pathlib import Path
 from typing import Iterator, NamedTuple, TextIO
@@ -14,7 +26,6 @@ import scipy.sparse as sp
 
 _ATTR_RE: re.Pattern[str] = re.compile(r'(\w+)\s+"([^"]*)"')
 
-_FEAT_GENE: frozenset[str] = frozenset({"gene"})
 _FEAT_TX: frozenset[str] = frozenset({"transcript", "mRNA"})
 _FEAT_EXON: frozenset[str] = frozenset({"exon"})
 _FEAT_CDS: frozenset[str] = frozenset({"CDS"})
@@ -54,12 +65,48 @@ def _parse_attributes(attr_str: str) -> dict[str, str]:
     return attrs
 
 
-def _first_attr(attrs: dict[str, str], *names: str) -> str | None:
-    for name in names:
-        value = attrs.get(name)
-        if value:
-            return value.split(",", 1)[0]
+def _strip_ns(value: str) -> str:
+    """Drop a GFF3 ``gene:`` / ``transcript:``-style namespace prefix."""
+    return value.split(":", 1)[1] if ":" in value else value
+
+
+def _resolve_id(
+    attrs: dict[str, str], native: str, structural: str,
+) -> str | None:
+    """First id from *native* (GTF attribute) or *structural* (GFF3 ``ID`` /
+    ``Parent``). Structural values are namespace-stripped; multi-value
+    fields (``Parent=a,b``) keep their first entry."""
+    value = attrs.get(native)
+    if value:
+        return value.split(",", 1)[0]
+    value = attrs.get(structural)
+    if value:
+        return _strip_ns(value.split(",", 1)[0])
     return None
+
+
+def _tx_fields(
+    row: _GTFRow, attrs: dict[str, str], gid: str, tid: str,
+) -> dict[str, object]:
+    """The transcripts-table fields for one transcript-level record."""
+    return {
+        "gene_id": gid,
+        "chrom": row.chrom,
+        "start": row.start,
+        "end": row.end,
+        "strand": row.strand,
+        "biotype": (
+            attrs.get("transcript_biotype")
+            or attrs.get("transcript_type")
+            or attrs.get("biotype")
+            or ""
+        ),
+        "length": row.end - row.start + 1,
+        "name": attrs.get("transcript_name") or attrs.get("Name") or "",
+        "novel": tid.startswith("BambuTx"),
+        "id_base": tid.split(".", 1)[0],
+        "support_level": attrs.get("transcript_support_level", ""),
+    }
 
 
 def _iter_gtf(path: Path) -> Iterator[_GTFRow]:
@@ -98,12 +145,17 @@ def _iter_gtf(path: Path) -> Iterator[_GTFRow]:
 
 
 def parse_gtf(path: str | Path) -> dict[str, object]:
-    """Parse a GTF/GFF into the table set required by :class:`TranscriptCatalog`.
+    """Parse a GTF/GFF3 into the table set required by :class:`TranscriptCatalog`.
+
+    See the module docstring for how GFF3 gene/transcript levels are
+    recognised structurally and namespace prefixes stripped. Child rows
+    whose parent never resolves to a transcript-level record are dropped
+    with a warning.
 
     Parameters
     ----------
     path
-        Path to a GTF/GFF, optionally gzipped (``.gz``).
+        Path to a GTF/GFF3, optionally gzipped (``.gz``).
 
     Returns
     -------
@@ -128,14 +180,15 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
     exon_rows: list[dict[str, object]] = []
     cds_rows: list[dict[str, object]] = []
     utr_rows: list[dict[str, object]] = []
+    deferred_tx: list[tuple[str, str, dict[str, object]]] = []
 
     exon_counter: dict[str, int] = defaultdict(int)
 
     for row in _iter_gtf(path):
         a = row.attrs
 
-        if row.feature in _FEAT_GENE:
-            gid = _first_attr(a, "gene_id", "ID")
+        if row.feature.lower().endswith("gene") and "Parent" not in a:
+            gid = _resolve_id(a, "gene_id", "ID")
             if gid is None:
                 raise ValueError(
                     f"gene feature missing 'gene_id' or 'ID' attribute: "
@@ -148,40 +201,28 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
                     "start": row.start,
                     "end": row.end,
                     "strand": row.strand,
-                    "biotype": a.get("gene_biotype", a.get("gene_type", "")),
-                    "name": a.get("gene_name", a.get("Name", "")),
+                    "biotype": (
+                        a.get("gene_biotype")
+                        or a.get("gene_type")
+                        or a.get("biotype")
+                        or ""
+                    ),
+                    "name": a.get("gene_name") or a.get("Name") or "",
                 },
             )
 
         elif row.feature in _FEAT_TX:
-            tid = _first_attr(a, "transcript_id", "ID")
-            gid = _first_attr(a, "gene_id", "Parent")
+            tid = _resolve_id(a, "transcript_id", "ID")
+            gid = _resolve_id(a, "gene_id", "Parent")
             if tid is None or gid is None:
                 raise ValueError(
                     f"transcript feature missing transcript ID or gene "
                     f"parent: {row.raw[:120]!r}"
                 )
-            tx_rows.setdefault(
-                tid,
-                {
-                    "gene_id": gid,
-                    "chrom": row.chrom,
-                    "start": row.start,
-                    "end": row.end,
-                    "strand": row.strand,
-                    "biotype": a.get(
-                        "transcript_biotype", a.get("transcript_type", "")
-                    ),
-                    "length": row.end - row.start + 1,
-                    "name": a.get("transcript_name", a.get("Name", "")),
-                    "novel": tid.startswith("BambuTx"),
-                    "id_base": tid.split(".", 1)[0],
-                    "support_level": a.get("transcript_support_level", ""),
-                },
-            )
+            tx_rows.setdefault(tid, _tx_fields(row, a, gid, tid))
 
         elif row.feature in _FEAT_EXON:
-            tid = _first_attr(a, "transcript_id", "Parent")
+            tid = _resolve_id(a, "transcript_id", "Parent")
             if tid is None:
                 raise ValueError(
                     f"exon feature missing 'transcript_id' or 'Parent': "
@@ -205,7 +246,7 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
             )
 
         elif row.feature in _FEAT_CDS:
-            tid = _first_attr(a, "transcript_id", "Parent")
+            tid = _resolve_id(a, "transcript_id", "Parent")
             if tid is None:
                 raise ValueError(
                     f"CDS feature missing 'transcript_id' or 'Parent': "
@@ -223,7 +264,7 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
             )
 
         elif row.feature in _FEAT_5UTR:
-            tid = _first_attr(a, "transcript_id", "Parent")
+            tid = _resolve_id(a, "transcript_id", "Parent")
             if tid is None:
                 raise ValueError(
                     f"5'UTR feature missing 'transcript_id' or 'Parent': "
@@ -240,7 +281,7 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
             )
 
         elif row.feature in _FEAT_3UTR:
-            tid = _first_attr(a, "transcript_id", "Parent")
+            tid = _resolve_id(a, "transcript_id", "Parent")
             if tid is None:
                 raise ValueError(
                     f"3'UTR feature missing 'transcript_id' or 'Parent': "
@@ -255,6 +296,34 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
                     "end": row.end,
                 }
             )
+
+        elif "ID" in a and "Parent" in a:
+            # GFF3 transcript-level record of any SO type (lnc_RNA, miRNA,
+            # pseudogenic_transcript, …); resolved against the gene set
+            # after the pass, since genes may appear later in the file.
+            tid = _strip_ns(a["ID"].split(",", 1)[0])
+            gid = _strip_ns(a["Parent"].split(",", 1)[0])
+            deferred_tx.append((tid, gid, _tx_fields(row, a, gid, tid)))
+
+    for tid, gid, fields in deferred_tx:
+        if gid in gene_rows:
+            tx_rows.setdefault(tid, fields)
+
+    n_orphan = sum(
+        1
+        for rows_ in (exon_rows, cds_rows, utr_rows)
+        for r in rows_
+        if r["tx_id"] not in tx_rows
+    )
+    if n_orphan:
+        warnings.warn(
+            f"parse_gtf: dropped {n_orphan} exon/CDS/UTR row(s) whose "
+            f"parent is not a recognised transcript-level record ({path}).",
+            stacklevel=2,
+        )
+        exon_rows = [r for r in exon_rows if r["tx_id"] in tx_rows]
+        cds_rows = [r for r in cds_rows if r["tx_id"] in tx_rows]
+        utr_rows = [r for r in utr_rows if r["tx_id"] in tx_rows]
 
     if not tx_rows:
         raise ValueError(f"GTF {path} contains no transcript rows.")

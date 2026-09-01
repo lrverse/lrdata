@@ -6,6 +6,7 @@ from scverse_misc import make_register_namespace_decorator
 
 from ._core.catalog import TranscriptCatalog, merge_catalogs
 from ._core.concat import concat
+from ._core.events import EVENT_TYPES
 from ._core.io import read_h5lr, read_zarr, write_h5lr, write_zarr
 from ._core.longdata import LongData
 from ._version import __version__
@@ -52,6 +53,7 @@ Callable
 __all__ = [
     "LongData",
     "TranscriptCatalog",
+    "EVENT_TYPES",
     "merge_catalogs",
     "concat",
     "read_h5lr",

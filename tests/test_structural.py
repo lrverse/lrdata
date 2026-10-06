@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import textwrap
 
 import pytest
@@ -96,6 +97,38 @@ class TestGTF:
         with pytest.warns(UserWarning, match="dropped 1"):
             t = parse_gtf(gff)
         assert "GHOST" not in set(t["exons"]["tx_id"])
+
+    def test_gzipped_input(self, tmp_path):
+        gtf = tmp_path / "small.gtf.gz"
+        with gzip.open(gtf, "wt") as fh:
+            fh.write(_HAPPY_GTF)
+        assert set(parse_gtf(gtf)["transcripts"].index) == {"tx1", "tx2"}
+
+    def test_id_base_strips_version(self, tmp_path):
+        gtf = tmp_path / "versioned.gtf"
+        gtf.write_text(_HAPPY_GTF.replace('"tx1"', '"tx1.3"'))
+        tx = parse_gtf(gtf)["transcripts"]
+        assert tx.loc["tx1.3", "id_base"] == "tx1"
+        assert tx.loc["tx2", "id_base"] == "tx2"
+
+    def test_overlapping_exons_raise(self, tmp_path):
+        gtf = tmp_path / "overlap.gtf"
+        gtf.write_text(
+            'chr1\ttest\ttranscript\t100\t500\t.\t+\t.\tgene_id "gene1"; transcript_id "tx1";\n'
+            'chr1\ttest\texon\t100\t300\t.\t+\t.\tgene_id "gene1"; transcript_id "tx1";\n'
+            'chr1\ttest\texon\t200\t500\t.\t+\t.\tgene_id "gene1"; transcript_id "tx1";\n'
+        )
+        with pytest.raises(ValueError, match="overlapping"):
+            parse_gtf(gtf)
+
+    @pytest.mark.parametrize(
+        "strand, donor, acceptor", [("+", 201, 399), ("-", 399, 201)],
+    )
+    def test_donor_acceptor_follow_strand(self, tmp_path, strand, donor, acceptor):
+        gtf = tmp_path / "strand.gtf"
+        gtf.write_text(_HAPPY_GTF.replace("\t+\t", f"\t{strand}\t"))
+        j = parse_gtf(gtf)["junctions"].loc[f"chr1:201-399:{strand}"]
+        assert (j["donor_site"], j["acceptor_site"]) == (donor, acceptor)
 
 
 class TestCatalogValidation:

@@ -243,6 +243,40 @@ class TestEvents:
         assert e["inclusion_junctions"] == []
         assert e["exclusion_junctions"] == ["chr1:201-399:+"]
 
+    def test_order_does_not_depend_on_the_hash_seed(self, tmp_path):
+        import os
+        import subprocess
+        import sys
+
+        gtf = tmp_path / "order.gtf"
+        exons = {
+            "t1": [(100, 200), (400, 500), (700, 900), (1200, 1400), (1700, 2000)],
+            "t2": [(100, 250), (380, 520), (650, 900), (1150, 1400), (1650, 2000)],
+            "t3": [(100, 300), (350, 520), (680, 950), (1100, 1450), (1600, 2000)],
+            "t4": [(100, 2000)],
+            "t5": [(100, 200), (400, 900), (1200, 2000)],
+        }
+        rows = ['chr1\tt\tgene\t100\t2000\t.\t+\t.\tgene_id "G";']
+        for tx, blocks in exons.items():
+            rows.append(f'chr1\tt\ttranscript\t100\t2000\t.\t+\t.\tgene_id "G"; transcript_id "{tx}";')
+            rows += [f'chr1\tt\texon\t{a}\t{b}\t.\t+\t.\tgene_id "G"; transcript_id "{tx}";' for a, b in blocks]
+        gtf.write_text("\n".join(rows) + "\n")
+        code = (
+            "import sys; from lrdata._core.gtf import parse_gtf; "
+            "from lrdata._core.events import detect_events; "
+            "t = parse_gtf(sys.argv[1]); "
+            "print('|'.join(detect_events(t['transcripts'], t['exons'], t['junctions']).index))"
+        )
+        orders = {
+            subprocess.run(
+                [sys.executable, "-c", code, str(gtf)], capture_output=True, text=True, check=True,
+                env={**os.environ, "PYTHONHASHSEED": seed},
+            ).stdout
+            for seed in ("1", "2", "3", "4")
+        }
+        assert len(orders) == 1
+        assert orders.pop().count("|") >= 10
+
     def test_detects_mx(self, tmp_path):
         ev = _events_from_gtf(tmp_path, """\
             chr1	t	gene	100	1000	.	+	.	gene_id "G";

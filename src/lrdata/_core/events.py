@@ -258,7 +258,7 @@ def _detect_alt_ss(
 
     by_end: dict[tuple[str, int, str], list[int]] = defaultdict(list)
     by_start: dict[tuple[str, int, str], list[int]] = defaultdict(list)
-    for c, s, e, st in gene_junc_set:
+    for c, s, e, st in sorted(gene_junc_set):
         if c != chrom or st != strand:
             continue
         by_end[(c, e, st)].append(s)
@@ -340,7 +340,7 @@ def _detect_ri(
     for exs in tx_exons.values():
         unique_exons.update(exs)
 
-    for c, j_start, j_end, st in gene_junc_set:
+    for c, j_start, j_end, st in sorted(gene_junc_set):
         if c != chrom or st != strand:
             continue
         for e_start, e_end in unique_exons:

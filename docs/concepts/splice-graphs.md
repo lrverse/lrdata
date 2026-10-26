@@ -6,14 +6,15 @@ Where [splicing events](events.md) give a *local* view (one junction pair at a
 time), a **splice graph** gives the *global* view of a gene's isoforms at once.
 [`build_splice_graph()`][lrdata.TranscriptCatalog] builds the classical
 representation (Heber et al. 2002) and finds its alternative-splicing
-**bubbles**. It needs the optional `graph` extra —
-`pip install 'lrdata[graph]'` (networkx).
+**bubbles**. It needs networkx, the optional `graph` extra
+(`pip install -e ".[graph]"` from a clone); without it the call raises
+`ImportError` naming the extra.
 
 ## The model
 
-- **Nodes** are splice sites — donor and acceptor positions — plus terminal
-  sentinels for transcription start sites (`TSS`) and polyadenylation sites
-  (`PAS`).
+- **Nodes** are splice sites — donor and acceptor positions, as
+  `("site", pos)` — plus terminal sentinels `("TSS", pos)` and `("PAS", pos)`
+  for transcript starts and ends (omitted with `include_termini=False`).
 - **Edges** connect consecutive sites along a transcript: an **exon** edge
   (within an exonic block) or an **intron** edge (a splice from donor to
   acceptor).
@@ -45,7 +46,7 @@ sg.bubbles        # list[Bubble]
 
 b = sg.bubbles[0]
 b.source, b.sink          # ('site', 200), ('site', 500)
-b.paths                   # the ≥2 node paths
+b.paths                   # the ≥2 node paths (at most max_paths_per_bubble)
 b.path_transcripts        # [['tx1'], ['tx2']]
 b.type                    # one of: SE A5SS A3SS MX RI ALE AFE COMPLEX
 ```
@@ -59,12 +60,13 @@ alternative splicing for **different purposes**:
 |---|---|---|
 | view | local, **genome-wide** | structural, **per-gene** |
 | output | flat table of events | a graph + typed bubbles |
-| built for | **quantification** (PSI / ΔPSI) | **understanding / visualization** |
+| built for | **quantification** (PSI / ΔPSI) | **structural inspection** — traverse, or draw with your own tools |
 
 On a clean locus the two agree on the label — here both call it `SE`. Bubble
-typing is a *coarse, geometry-based* label, so it adds a `COMPLEX` catch-all
-for bubbles with more than two paths or irregular geometry, which the
-local-event view has no equivalent for. When you need standardized, comparable
+typing is a *coarse, geometry-based* label: a bubble with more than two paths,
+or irregular geometry, is `COMPLEX` (the local-event view has no equivalent),
+and a bubble that opens at a `TSS` node is `AFE`, one that closes at a `PAS`
+node `ALE`, whatever lies inside it. When you need standardized, comparable
 event calls, prefer `detect_events()`; when you need to traverse or draw a
 gene's isoform structure, use the splice graph.
 

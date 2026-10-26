@@ -1,6 +1,5 @@
 site_name: lrdata
 site_description: MuData-based data container for long-read single-cell transcriptomics
-site_url: https://jefferyUstc.github.io/lrdata/
 repo_url: https://github.com/jefferyUstc/lrdata
 repo_name: jefferyUstc/lrdata
 edit_uri: edit/main/docs/

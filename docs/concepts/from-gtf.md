@@ -38,23 +38,25 @@ adjacency — they are **not** features in the GTF. See
 
 **Fixes up, robustly:**
 
-- a missing `gene` line → the gene's extent is derived from its transcripts;
+- a missing `gene` line → the gene's extent is derived from its transcripts
+  (with empty `name` / `biotype`);
 - a missing `exon_number` → exons are auto-numbered in file order;
 - `novel = transcript_id.startswith("BambuTx")` flags Bambu-discovered
-  isoforms; `id_base` strips a version suffix; `support_level` is captured when
-  present.
+  isoforms; `id_base` is the id up to its first `.` (the version-stripped
+  Ensembl id); `support_level` is captured when present.
 
 **Ignores:** feature types outside the table above, and attributes beyond
-id / name / biotype / support-level. Exon/CDS/UTR rows whose parent never
-resolves to a transcript-level record are dropped with a warning stating
-how many. Junction `motif` and `canonical` are left
+id / name / biotype / support-level. Transcript-level lines are required:
+exon/CDS/UTR rows whose parent never resolves to one are dropped with a
+warning stating how many (a file with no transcript lines at all raises).
+Junction `motif` and `canonical` are left
 as placeholders (`"unknown"` / `False`) because deciding them needs a genome
 **FASTA**, which a GTF cannot provide. Splicing `events` are not parsed — call
 [`detect_events()`](events.md) for those.
 
 **Fails loud:** malformed lines (wrong field count, non-integer coordinates)
-raise with the offending `path:line`; so do overlapping exons and
-missing required IDs — a GTF that can't form a valid structure is rejected
+raise with the offending `path:line`; overlapping exons within a transcript
+and missing required ids raise too — a GTF that can't form a valid structure is rejected
 rather than silently mis-parsed. (Out-of-order exon lines are *not* an error:
 exons are sorted by `start` per transcript before junctions are derived.)
 

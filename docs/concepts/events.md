@@ -20,7 +20,15 @@ catalog tables and produces a SUPPA2-style event table.
 | `AL` | alternative last exon | different last exons sharing a common penultimate exon |
 
 Each event is stored with its **inclusion** and **exclusion** junction sets, so
-it is really a pattern over [`tx2junctions`](junctions.md).
+it is really a pattern over [`tx2junctions`](junctions.md). What the two sides
+mean depends on the type:
+
+- `SE` — inclusion splices the exon in (two junctions), exclusion skips it (one).
+- `RI` — `inclusion_junctions` is **empty** (a retained intron has no junction);
+  `exclusion_junctions` is the spliced intron.
+- `A5SS`, `A3SS`, `MX`, `AF`, `AL` — the sides are ordered by **position**,
+  not biology: inclusion is the alternative at the smaller genomic coordinate,
+  on either strand.
 
 ## Event ids (SUPPA2 format)
 
@@ -50,8 +58,9 @@ The **SE** call is the obvious one: include the cassette exon via
 
 !!! note "Why one skip yields three events"
     A single exon-skip is decomposed into several *local* events because the
-    skip junction `201-499` **shares a donor** with `201-299` (→ an `A5SS`
-    relative to it) and **shares an acceptor** with `401-499` (→ an `A3SS`).
+    skip junction `201-499` **shares an acceptor** with `401-499` (→ an `A5SS`,
+    alternative donor) and **shares a donor** with `201-299` (→ an `A3SS`,
+    alternative acceptor).
     Local-event detection describes geometry between junction *pairs*, so the
     same isoform difference legitimately surfaces under more than one type.
     This is expected SUPPA2-style behavior, not a bug.
@@ -61,13 +70,14 @@ The **SE** call is the obvious one: include the cassette exon via
 ```python
 cat.detect_events()                        # all seven types → fills cat.events
 cat.detect_events(types=["SE", "RI"])      # only some types
-cat.detect_events(min_transcripts_per_gene=3)   # require ≥3 isoforms per gene
+cat.detect_events(min_transcripts_per_gene=3)   # require ≥3 isoforms per gene (default 2)
 ```
 
-The result is stored on `cat.events` (columns: `event_type`, `gene_id`,
-`chrom`, `alt_start`, `alt_end`, `strand`, `inclusion_junctions`,
-`exclusion_junctions` — the alternative region as typed integer bounds)
-and is re-computed each time you call it.
+The result is returned and stored on `cat.events` (columns: `event_type`,
+`gene_id`, `chrom`, `alt_start`, `alt_end`, `strand`, `inclusion_junctions`,
+`exclusion_junctions` — the alternative region as typed integer bounds, the
+junction sets as lists of junction ids); each call overwrites it.
+`ld.EVENT_TYPES` holds the seven type codes.
 
 ## Next
 

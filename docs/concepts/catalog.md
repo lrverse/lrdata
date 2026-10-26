@@ -16,7 +16,7 @@ than in `uns`.
 | `transcripts` | `tx_id` | `gene_id` → `genes` | stored |
 | `exons` | (row) | `tx_id` → `transcripts` | stored |
 | `cds` | (row) | `tx_id` → `transcripts` | stored (optional) |
-| `utr` | (row) | `tx_id` → `transcripts` | **derived** (`exon − cds`) or stored |
+| `utr` | (row) | `tx_id` → `transcripts` | stored (optional); else **derived** per transcript by `get_utr` |
 | `junctions` | `junction_id` | — | **derived** (exon adjacency) |
 | `tx2junctions` | — | rows ↔ `transcripts`, cols ↔ `junctions` | **derived** (sparse bool) |
 | `events` | `event_id` | `gene_id` → `genes` | **detected** on demand |
@@ -24,16 +24,18 @@ than in `uns`.
 The tables are linked by **foreign keys**, exactly like a normalized database,
 and that linkage is validated on construction:
 
-- every `transcripts.gene_id` must exist in `genes` (else `ValueError`);
-- `tx2junctions.shape` must equal `(n_transcripts, n_junctions)` and be a
-  `scipy.sparse` matrix (else `TypeError` / `ValueError`).
+- every `transcripts.gene_id` must exist in `genes`, and every `exons.tx_id`
+  in `transcripts` (else `ValueError`);
+- `tx2junctions` must be a `scipy.sparse` matrix of shape
+  `(n_transcripts, n_junctions)` (else `TypeError` / `ValueError`).
 
 !!! note "Stored vs derived vs detected"
     - **Stored** tables come straight from the source (see [From GTF to the
       catalog](from-gtf.md)).
     - **Derived** tables are computed from structure: `junctions` /
-      `tx2junctions` from exon adjacency, and `utr` as `exon − cds` when no
-      explicit UTR table is present.
+      `tx2junctions` from exon adjacency. With no stored `utr` table,
+      `get_utr` derives a transcript's UTRs on demand as `exon ∖ cds`
+      (`cat.utr` stays `None`).
     - **`events`** are produced only when you call `detect_events()`.
 
 ## Accessors
@@ -45,8 +47,9 @@ cat = ld.TranscriptCatalog.from_gtf("annotation.gtf")
 
 cat.get_exons("tx1")        # exon rows for a transcript
 cat.get_cds("tx1")          # CDS rows (empty if none)
-cat.get_utr("tx1")          # UTR rows (derived if no explicit table)
+cat.get_utr("tx1")          # UTR rows (derived if no explicit table); side="5p"/"3p" filters
 cat.get_junctions("tx1")    # list of junction_ids the transcript uses
+cat.txs_containing("chr1:201-299:+")   # list of tx_ids using a junction
 ```
 
 Batch shapes serve loops and per-gene tools — one scan instead of one per
@@ -75,8 +78,8 @@ cat.build_splice_graph("G1")     # → a SpliceGraph     (see Splice graphs)
 
 ## Scale
 
-A catalog from a full annotation keeps this shape at scale — the demo dataset
-is `genes 55385×6`, `transcripts 142552×11`, `exons 842873×6`,
+A catalog from a full annotation keeps this shape at scale — the SiT CBS2 demo
+catalog is `genes 55385×6`, `transcripts 142552×11`, `exons 842873×6`,
 `junctions 285032×11`, `cds 528267×6`. See
 [From GTF to the catalog](from-gtf.md) for the table contents.
 

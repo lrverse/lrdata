@@ -18,12 +18,18 @@ non-matching `obs`. `LongData` is the opposite: it **requires every modality to
 share an identical cell set**.
 
 That invariant is enforced by `AlignedModDict` (the `.mod` container). When you
-assign a modality:
+construct from a dict, or assign a modality:
 
-- if its `obs_names` disagree with the existing modalities, assignment **raises
-  loudly** (telling you how many barcodes differ and where);
-- if only the *order* differs, it is silently reordered to match;
+- if its `obs_names` differ from the existing modalities' as a *set*, it
+  **raises** `ValueError`, reporting how many barcodes are missing on each side;
+- if only the *order* differs, it is reordered to match (the first modality
+  when constructing, an existing one when assigning);
 - the global indices are refreshed once.
+
+In-place edits bypass assignment (`del ldata.mod[key]`, AnnData's
+`_inplace_subset_obs`). `ldata.update()` refreshes the indices and re-checks
+the invariant, raising if the edit broke it; `align_to` (below) repairs the
+order.
 
 ```python
 import anndata as ad
@@ -105,12 +111,14 @@ an already-broken container) and re-establishes it on the way out.
 
 ## The lrdata / scLR boundary
 
-lrdata is *only the container*: the data structure, its invariants, and IO.
-Everything that *computes* — BAM reading, normalization, statistics, plotting —
-belongs to downstream tools (scLR), which attach to `LongData` and the catalog
-through accessor namespaces (`register_lrdata_namespace` /
-`register_catalog_namespace`) rather than by subclassing. Keeping that line
-sharp is why the container stays small and dependency-light.
+lrdata is *only the container*: the data structure, its invariants, IO, and the
+structural derivations of the catalog (junctions, events, splice graphs).
+Analysis — BAM reading, normalization, statistics, plotting — belongs to
+downstream tools such as scLR, which operate on a `LongData` through their own
+functions. To attach an accessor without subclassing, decorate a class with
+`@ld.register_lrdata_namespace("x")` (exposed as `ldata.x`; its `__init__` must
+be `(self, ldata: LongData)`) or `@ld.register_catalog_namespace("x")`
+(`cat.x`; `(self, cat: TranscriptCatalog)`).
 
 A real object looks like this:
 
@@ -129,4 +137,6 @@ LongData object with n_obs x n_vars = 2500 x 199442
 
 - [The transcript catalog](catalog.md) — the structural annotation.
 - [Coordinate conventions](coordinates.md) — how positions are encoded.
-- Reading & writing is via `read_h5lr` / `write_h5lr` (and the Zarr variants).
+- Reading & writing is via `read_h5lr` / `write_h5lr` (and the Zarr variants);
+  `ld.concat` stacks several `LongData` along cells, merging their catalogs
+  and `uns["bams"]`.

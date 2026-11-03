@@ -58,23 +58,23 @@
   <!-- AF -->
   <text x="220" y="246" font-size="14" font-weight="700" fill="#3B6FB6">AF</text>
   <text x="246" y="246" font-size="9.5" fill="#6B7280">alt first exon</text>
-  <rect x="230" y="268" width="36" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <rect x="222" y="268" width="28" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
   <rect x="310" y="268" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
-  <path d="M266,274 Q288,260 310,274" fill="none" stroke="#4A5568" stroke-width="1.4"/>
-  <rect x="238" y="298" width="44" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <path d="M250,274 Q280,260 310,274" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+  <rect x="262" y="298" width="28" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
   <rect x="310" y="298" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
-  <path d="M282,304 Q296,292 310,304" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+  <path d="M290,304 Q300,293 310,304" fill="none" stroke="#4A5568" stroke-width="1.4"/>
 
   <!-- AL -->
   <text x="420" y="246" font-size="14" font-weight="700" fill="#3B6FB6">AL</text>
   <text x="446" y="246" font-size="9.5" fill="#6B7280">alt last exon</text>
   <rect x="430" y="268" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
-  <rect x="510" y="268" width="36" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <rect x="510" y="268" width="28" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
   <path d="M470,274 Q490,260 510,274" fill="none" stroke="#4A5568" stroke-width="1.4"/>
   <rect x="430" y="298" width="40" height="12" rx="3" fill="#E6EEF8" stroke="#3B6FB6" stroke-width="1.3"/>
-  <rect x="522" y="298" width="44" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
-  <path d="M470,304 Q496,292 522,304" fill="none" stroke="#4A5568" stroke-width="1.4"/>
+  <rect x="550" y="298" width="28" height="12" rx="3" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.3"/>
+  <path d="M470,304 Q510,290 550,304" fill="none" stroke="#4A5568" stroke-width="1.4"/>
 
   <!-- caption -->
-  <text x="20" y="360" font-size="11" fill="#4A5568">Each event is encoded by its inclusion vs exclusion junctions; event ids follow SUPPA2: <tspan font-family="ui-monospace, monospace">gene;TYPE:chrom:coords:strand</tspan>.</text>
+  <text x="20" y="360" font-size="11" fill="#4A5568">Each event is encoded by its inclusion vs exclusion junctions; the events and their ids are SUPPA2’s: <tspan font-family="ui-monospace, monospace">gene;TYPE:chrom:coords:strand</tspan>.</text>
 </svg>

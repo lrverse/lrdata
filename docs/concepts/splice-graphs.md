@@ -78,5 +78,5 @@ gene's isoform structure, use the splice graph.
 
 ## Next
 
-- [Splicing events](events.md) — the local, SUPPA2-style counterpart.
+- [Splicing events](events.md) — the local, SUPPA2-defined counterpart.
 - [Junctions & `tx2junctions`](junctions.md) — the edges, as a matrix.

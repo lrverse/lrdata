@@ -5,30 +5,35 @@
 A *local splicing event* is a small, well-defined difference between isoforms of
 the same gene, described by which junctions **include** versus **exclude** an
 alternative element. [`detect_events()`][lrdata.TranscriptCatalog] scans the
-catalog tables and produces a SUPPA2-style event table.
+catalog tables and finds the events SUPPA2 `generateEvents` finds (strict
+boundaries; checked against SUPPA2's own output on GENCODE vM24).
 
 ## The seven types
 
 | type | name | definition |
 |---|---|---|
-| `SE` | skipped exon | a middle exon included via two junctions, excluded via one |
-| `A5SS` | alt 5′ splice site | alternative **donor** (intron 5′ end varies; acceptor shared) |
-| `A3SS` | alt 3′ splice site | alternative **acceptor** (intron 3′ end varies; donor shared) |
-| `RI` | retained intron | a junction lying inside another transcript's exon of the same gene |
-| `MX` | mutually exclusive exons | a pair of exons sharing flanks, never co-occurring |
-| `AF` | alternative first exon | different first exons sharing a common second exon |
-| `AL` | alternative last exon | different last exons sharing a common penultimate exon |
+| `SE` | skipped exon | an exon between exons U and D, where another transcript splices U directly to D |
+| `A5SS` | alt 5′ splice site | two introns sharing their acceptor, the alternative donor inside the longer exon |
+| `A3SS` | alt 3′ splice site | two introns sharing their donor, the alternative acceptor inside the longer exon |
+| `RI` | retained intron | an intron between two exons, where another transcript has one exon spanning both exactly |
+| `MX` | mutually exclusive exons | two non-overlapping exons, each between the same U end and D start |
+| `AF` | alternative first exon | non-overlapping first exons splicing to the same second-exon start |
+| `AL` | alternative last exon | non-overlapping last exons spliced from the same penultimate-exon end |
 
 Each event is stored with its **inclusion** and **exclusion** junction sets, so
-it is really a pattern over [`tx2junctions`](junctions.md). What the two sides
-mean depends on the type:
+it is really a pattern over [`tx2junctions`](junctions.md). The inclusion side
+is SUPPA2's first alternative, the form its ψ counts:
 
-- `SE` — inclusion splices the exon in (two junctions), exclusion skips it (one).
-- `RI` — `inclusion_junctions` is **empty** (a retained intron has no junction);
-  `exclusion_junctions` is the spliced intron.
-- `A5SS`, `A3SS`, `MX`, `AF`, `AL` — the sides are ordered by **position**,
-  not biology: inclusion is the alternative at the smaller genomic coordinate,
+- `SE` — the exon spliced in (two junctions); exclusion skips it (one).
+- `A5SS`, `A3SS` — the longer exon, which includes the alternative stretch.
+- `RI` — the retained intron; `inclusion_junctions` is **empty** (retention
+  has no junction) and `exclusion_junctions` is the spliced intron.
+- `MX`, `AF`, `AL` — the alternative exon at the smaller genomic coordinate,
   on either strand.
+
+`alt_start` / `alt_end` bound the alternative region: the exon (SE), the extra
+exonic stretch (A5SS / A3SS), the intron (RI), or both alternative exons
+(MX / AF / AL).
 
 ## Event ids (SUPPA2 format)
 
@@ -36,34 +41,26 @@ mean depends on the type:
 <gene_id>;<TYPE>:<chrom>:<key_coords>:<strand>
 ```
 
-The `key_coords` are the **exonic boundary** positions adjacent to the
-intron(s) — not intronic coordinates (see [Coordinates](coordinates.md)). This
-matches SUPPA2 so ids line up with SUPPA2 GTF tooling.
+The ids are SUPPA2's, so they join with SUPPA2's own tables; SUPPA2 writes
+A5SS / A3SS as `A5` / `A3`. The `key_coords` are the **exonic boundary**
+positions adjacent to the intron(s) — not intronic coordinates (see
+[Coordinates](coordinates.md)).
 
 ## Worked example
 
 Take a gene with two isoforms — `tx1` keeps the middle exon, `tx2` skips it
 (the same structure as the [junctions example](junctions.md)). `detect_events()`
-returns:
+returns one event:
 
 ```text
 event_id                          event_type  alt_start  alt_end  inclusion_junctions               exclusion_junctions
 G1;SE:chr1:200-300:400-500:+      SE                300      400  [chr1:201-299:+, chr1:401-499:+]  [chr1:201-499:+]
-G1;A5SS:chr1:200-500:400-500:+    A5SS              201      400  [chr1:201-499:+]                  [chr1:401-499:+]
-G1;A3SS:chr1:200-300:200-500:+    A3SS              300      499  [chr1:201-299:+]                  [chr1:201-499:+]
 ```
 
-The **SE** call is the obvious one: include the cassette exon via
-`201-299` + `401-499`, or exclude it via the long skip `201-499`.
-
-!!! note "Why one skip yields three events"
-    A single exon-skip is decomposed into several *local* events because the
-    skip junction `201-499` **shares an acceptor** with `401-499` (→ an `A5SS`,
-    alternative donor) and **shares a donor** with `201-299` (→ an `A3SS`,
-    alternative acceptor).
-    Local-event detection describes geometry between junction *pairs*, so the
-    same isoform difference legitimately surfaces under more than one type.
-    This is expected SUPPA2-style behavior, not a bug.
+Include the cassette exon via `201-299` + `401-499`, or exclude it via the
+long skip `201-499`. The skip shares an acceptor with `401-499` and a donor
+with `201-299`, but neither alternative site lies inside an exon of the other
+isoform, so the pair is not also an `A5SS` or `A3SS`.
 
 ## Usage
 

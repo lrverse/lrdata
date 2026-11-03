@@ -142,21 +142,16 @@ class TranscriptCatalog:
         *,
         min_transcripts_per_gene: int = 2,
     ) -> pd.DataFrame:
-        """Detect local splicing events (SUPPA2-style) and store them in :attr:`events`.
+        """Detect local splicing events, as SUPPA2 defines them, and store them in :attr:`events`.
 
         Use this for **quantitative / comparative** splicing analysis. Every
         event carries inclusion vs exclusion junction sets — the inputs for a
         PSI ("percent spliced in") calculation and differential-splicing
-        (ΔPSI) testing between conditions. The output is a flat, genome-wide,
-        SUPPA2-formatted table, well suited to cross-gene statistics and to
-        interoperating with SUPPA2 tooling.
-
-        Seven event types are detected (``SE``, ``A5SS``, ``A3SS``, ``RI``,
-        ``MX``, ``AF``, ``AL``). A single structural change may legitimately
-        appear under more than one type — e.g. an exon skip is also an
-        ``A5SS``/``A3SS`` relative to its flanking junctions — because each
-        local event is a junction-pair pattern. That decomposition is by
-        design.
+        (ΔPSI) testing between conditions. The seven types (``SE``,
+        ``A5SS``, ``A3SS``, ``RI``, ``MX``, ``AF``, ``AL``) and the event ids
+        are those of SUPPA2 ``generateEvents`` with strict boundaries, and
+        the inclusion side is SUPPA2's first alternative, so ψ means what
+        SUPPA2's ψ means.
 
         For the complementary *per-gene structural* view (how isoforms branch
         and merge, which transcripts take which path), use

@@ -208,9 +208,41 @@ class TestEvents:
             """, ["A5SS"])
         assert len(ev) == 1
         e = ev.iloc[0]
+        assert ev.index[0] == "G;A5:chr1:300-400:200-400:+"
         assert (e["alt_start"], e["alt_end"]) == (201, 300)
-        assert e["inclusion_junctions"] == ["chr1:201-399:+"]
-        assert e["exclusion_junctions"] == ["chr1:301-399:+"]
+        assert e["inclusion_junctions"] == ["chr1:301-399:+"]
+        assert e["exclusion_junctions"] == ["chr1:201-399:+"]
+
+    def test_cassette_exon_is_only_se(self, minimal_catalog):
+        events = detect_events(
+            minimal_catalog.transcripts,
+            minimal_catalog.exons,
+            minimal_catalog.junctions,
+        )
+        assert list(events["event_type"]) == ["SE"]
+
+    def test_ri_needs_an_exon_spanning_both_exactly(self, tmp_path):
+        ev = _events_from_gtf(tmp_path, """\
+            chr1	t	gene	50	500	.	+	.	gene_id "G";
+            chr1	t	transcript	100	500	.	+	.	gene_id "G"; transcript_id "sp";
+            chr1	t	exon	100	200	.	+	.	gene_id "G"; transcript_id "sp";
+            chr1	t	exon	400	500	.	+	.	gene_id "G"; transcript_id "sp";
+            chr1	t	transcript	50	500	.	+	.	gene_id "G"; transcript_id "long";
+            chr1	t	exon	50	500	.	+	.	gene_id "G"; transcript_id "long";
+            """, ["RI"])
+        assert ev.empty
+
+    def test_overlapping_first_exons_are_not_af(self, tmp_path):
+        ev = _events_from_gtf(tmp_path, """\
+            chr1	t	gene	100	600	.	+	.	gene_id "G";
+            chr1	t	transcript	100	600	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	100	300	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	exon	500	600	.	+	.	gene_id "G"; transcript_id "t1";
+            chr1	t	transcript	250	600	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	250	400	.	+	.	gene_id "G"; transcript_id "t2";
+            chr1	t	exon	500	600	.	+	.	gene_id "G"; transcript_id "t2";
+            """, ["AF"])
+        assert ev.empty
 
     def test_detects_a3ss(self, tmp_path):
         ev = _events_from_gtf(tmp_path, """\
@@ -275,7 +307,7 @@ class TestEvents:
             for seed in ("1", "2", "3", "4")
         }
         assert len(orders) == 1
-        assert orders.pop().count("|") >= 10
+        assert orders.pop().count("|") >= 4
 
     def test_detects_mx(self, tmp_path):
         ev = _events_from_gtf(tmp_path, """\

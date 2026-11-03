@@ -1,6 +1,6 @@
 """Concatenate :class:`LongData` objects.
 
-Wraps :func:`mudata.concat` and adds two LongData-specific contracts:
+Wraps :func:`mudata.concat` and adds the LongData-specific contracts:
 
 - All inputs must agree on catalog presence. When present, the catalogs are
   merged by feature-id union (:func:`lrdata.merge_catalogs`) and the result
@@ -8,6 +8,8 @@ Wraps :func:`mudata.concat` and adds two LongData-specific contracts:
   locus is a hard error. Id-convention harmonisation is the caller's job.
 - ``uns["bams"]`` is handled as a protected ``LongData`` slot, independent of
   generic ``uns_merge`` behavior.
+- The sample keys written to ``obs[label]`` must agree with the keys already
+  on the inputs, because ``uns["bams"]`` resolves cells through that column.
 """
 
 from __future__ import annotations
@@ -31,21 +33,36 @@ from .options import _quiet_mudata
 def concat(
     ldatas: Collection[LongData] | Mapping[str, LongData],
     *,
-    join: Literal["inner", "outer"] = "inner",
+    join: Literal["inner", "outer"] = "outer",
     merge: str | Callable | None = None,
     uns_merge: str | Callable | None = None,
-    label: str | None = None,
+    label: str | None = "sample_name",
     keys: Collection | None = None,
-    index_unique: str | None = None,
+    index_unique: str | None = "-",
     fill_value: Any | None = None,
     pairwise: bool = False,
 ) -> LongData:
     """Concatenate ``LongData`` objects along the cell axis.
 
-    Mirrors :func:`mudata.concat`, including the default
-    ``join="inner"``. See the mudata documentation for the meaning of
-    ``join`` / ``merge`` / ``uns_merge`` / ``label`` / ``keys`` /
-    ``index_unique`` / ``fill_value`` / ``pairwise``.
+    Mirrors :func:`mudata.concat` (see its documentation for ``merge`` /
+    ``uns_merge`` / ``fill_value`` / ``pairwise``) with three defaults
+    changed for a container whose cells are tagged by sample:
+
+    - ``join="outer"``: the catalogs are merged by union, so the modalities
+      are too. A feature absent from an input is filled by anndata per
+      matrix — 0 in a sparse matrix, NaN in a dense one. Counts are sparse
+      and ratios (ψ, editing) are dense, so each gets the meaning it should;
+      ``fill_value`` overrides both.
+    - ``label="sample_name"`` and ``index_unique="-"``: the sample key is
+      written to ``obs[label]`` and suffixed to every ``obs_name``.
+
+    The sample keys come from the mapping's keys, from ``keys=``, or —
+    when neither is given — from the inputs themselves: each input's key is
+    its uniform ``obs[label]`` value, or its position when it has no such
+    column, and the inferred keys must be distinct (several containers of
+    one sample stack with ``label=None``). Given keys must agree with any
+    ``obs[label]`` already present. ``uns["bams"]`` is keyed by that column,
+    so a disagreement is an error rather than an overwrite.
 
     Adds LongData-specific behavior:
 
@@ -61,12 +78,16 @@ def concat(
         shared across modalities within an input (non-unique ``var``);
         mixed catalog presence; a catalog feature id that denotes a
         different locus across inputs; conflicting BAM paths for the same
-        ``(sample_col, sample_name)`` key.
+        ``(sample_col, sample_name)`` key; sample keys that cannot be
+        inferred or disagree with ``obs[label]``.
     """
     if isinstance(ldatas, Mapping):
-        if keys is None:
-            keys = list(ldatas.keys())
-        items = list(ldatas.values())
+        if keys is not None:
+            raise ValueError(
+                "lrdata.concat: pass the sample keys either as the mapping's "
+                "keys or as keys=, not both."
+            )
+        keys, items = list(ldatas), list(ldatas.values())
     else:
         items = list(ldatas)
     if not items:
@@ -74,9 +95,10 @@ def concat(
             "lrdata.concat: cannot concatenate an empty collection."
         )
     _check_concat_compatible(items)
+    merged_bams = _combine_bams([item.uns.get("bams") for item in items])
+    keys = _resolve_sample_keys(items, label, keys)
 
     result_catalog = _reconcile_catalogs(items)
-    bam_tables = [item.uns.get("bams") for item in items]
     removed_bams: list[tuple[LongData, pd.DataFrame | None]] = []
 
     try:
@@ -101,14 +123,61 @@ def concat(
 
     result = LongData(merged_md, catalog=result_catalog)
     result.uns.pop("bams", None)
-
-    merged_bams = _combine_bams(bam_tables)
     if merged_bams is not None:
         result.bams = merged_bams
 
     _validate_bams(result)
     return result
 
+
+def _resolve_sample_keys(
+    items: list[LongData], label: str | None, keys: Collection | None
+) -> list[str] | None:
+    """Return one sample key per input, or ``None`` for mudata's integers.
+
+    An input that carries ``obs[label]`` must hold one value on every cell;
+    that value is its key, or must equal the given key. An input without
+    the column takes its position as key. Inferred keys must be distinct.
+    """
+    if keys is not None:
+        keys = [str(k) for k in keys]
+        if len(keys) != len(items):
+            raise ValueError(
+                f"lrdata.concat: len(keys)={len(keys)} does not match the "
+                f"number of inputs ({len(items)})."
+            )
+    if label is None:
+        return keys
+    found: list[str | None] = []
+    for i, it in enumerate(items):
+        if label not in it.obs.columns:
+            found.append(None)
+            continue
+        values = set(it.obs[label].astype(str))
+        if len(values) != 1:
+            raise ValueError(
+                f"lrdata.concat: input #{i} has {len(values)} distinct "
+                f"obs[{label!r}] values {sorted(values)[:3]!r}; every cell "
+                f"of an input must carry the one sample it comes from."
+            )
+        found.append(values.pop())
+    if keys is None:
+        keys = [str(i) if f is None else f for i, f in enumerate(found)]
+        if len(set(keys)) != len(keys):
+            raise ValueError(
+                f"lrdata.concat: inferred sample keys {keys!r} are not "
+                f"distinct; to stack several containers of one sample pass "
+                f"label=None (obs[{label!r}] is then kept as is)."
+            )
+        return keys
+    for i, (f, key) in enumerate(zip(found, keys)):
+        if f is not None and f != key:
+            raise ValueError(
+                f"lrdata.concat: input #{i} has obs[{label!r}] = {f!r}, "
+                f"which does not match keys[{i}]={key!r}; the sample label "
+                f"must agree with uns['bams']."
+            )
+    return keys
 
 def _check_concat_compatible(items: list[LongData]) -> None:
     """Fail loud on inputs that ``mudata.concat`` would silently mishandle.

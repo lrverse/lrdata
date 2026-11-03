@@ -123,7 +123,7 @@ class TestBAMMerge:
         # Two LongDatas with same sample but disjoint cells.
         a = _make("A", bam_path="/X.bam", sample_name="X")
         b = _make("B", bam_path="/X.bam", sample_name="X")
-        merged = concat([a, b], join="outer")
+        merged = concat([a, b], label=None)
         # Same (sample_col, sample_name, path) → one row.
         assert len(merged.bams) == 1
         assert merged.bams.iloc[0]["path"] == "/X.bam"
@@ -201,3 +201,91 @@ class TestConcatCompatibility:
         merged = concat([a, b], join="outer")
         assert set(merged.mod) == {"gene", "gene_sr"}
         assert merged.n_obs == 6
+
+
+def _make_vars(prefix, var_names, *, dense=False, **kwargs):
+    obs = [f"{prefix}_c{i}" for i in range(2)]
+    X = np.ones((2, len(var_names)))
+    gene = AnnData(
+        X=X if dense else sp.csr_matrix(X),
+        obs=pd.DataFrame(index=obs),
+        var=pd.DataFrame(index=list(var_names)),
+    )
+    return LongData({"gene": gene}, **kwargs)
+
+
+class TestDefaults:
+    def test_outer_join_is_default(self):
+        merged = concat([_make_vars("A", ["g0", "g1"]), _make_vars("B", ["g1", "g2"])])
+        assert list(merged.mod["gene"].var_names) == ["g0", "g1", "g2"]
+
+    def test_outer_fill_sparse_zero_dense_nan(self):
+        sparse = concat([_make_vars("A", ["g0", "g1"]), _make_vars("B", ["g1", "g2"])])
+        X = sparse.mod["gene"].X.toarray()
+        assert X[0, 2] == 0 and X[2, 0] == 0
+        dense = concat([
+            _make_vars("A", ["g0", "g1"], dense=True),
+            _make_vars("B", ["g1", "g2"], dense=True),
+        ])
+        X = dense.mod["gene"].X
+        assert np.isnan(X[0, 2]) and np.isnan(X[2, 0]) and X[0, 1] == 1
+
+    def test_keys_inferred_from_sample_name(self):
+        a = _make("A", bam_path="/A.bam")
+        b = _make("B", bam_path="/B.bam")
+        merged = concat([a, b])
+        assert list(merged.obs["sample_name"].astype(str)) == ["A"] * 3 + ["B"] * 3
+        assert list(merged.obs_names) == [f"A_c{i}-A" for i in range(3)] + [
+            f"B_c{i}-B" for i in range(3)
+        ]
+        assert set(merged.bams["sample_name"]) == set(merged.obs["sample_name"])
+
+    def test_unlabelled_inputs_get_integer_keys(self):
+        merged = concat([_make("A"), _make("B")])
+        assert list(merged.obs["sample_name"].astype(str)) == ["0"] * 3 + ["1"] * 3
+
+    def test_unlabelled_input_gets_positional_key(self):
+        merged = concat([_make("A", bam_path="/A.bam"), _make("B")])
+        assert list(merged.obs["sample_name"].astype(str)) == ["A"] * 3 + ["1"] * 3
+        assert list(merged.bams["sample_name"]) == ["A"]
+
+    def test_duplicate_inferred_keys_raise(self):
+        a = _make("A", bam_path="/X.bam", sample_name="X")
+        b = _make("B", bam_path="/X.bam", sample_name="X")
+        with pytest.raises(ValueError, match="not distinct"):
+            concat([a, b])
+
+    def test_non_uniform_label_raises(self):
+        a = _make("A", bam_path="/A.bam")
+        a.obs.loc[a.obs_names[0], "sample_name"] = "A2"
+        with pytest.raises(ValueError, match="2 distinct obs"):
+            concat([a, _make("B", bam_path="/B.bam")])
+
+    def test_partially_tagged_input_raises(self):
+        a = _make("A", bam_path="/A.bam")
+        a.obs.loc[a.obs_names[0], "sample_name"] = np.nan
+        with pytest.raises(ValueError, match="2 distinct obs"):
+            concat([a, _make("B", bam_path="/B.bam")])
+        with pytest.raises(ValueError, match="2 distinct obs"):
+            concat([a, _make("B", bam_path="/B.bam")], keys=["A", "B"])
+
+    def test_explicit_keys_must_match_label(self):
+        a = _make("A", bam_path="/A.bam")
+        b = _make("B", bam_path="/B.bam")
+        with pytest.raises(ValueError, match="does not match the number of inputs"):
+            concat([a, b], keys=["A", "B", "C"])
+        with pytest.raises(ValueError, match="does not match keys\\[1\\]"):
+            concat([a, b], keys=["A", "other"])
+        merged = concat([a, b], keys=["A", "B"])
+        assert set(merged.obs["sample_name"]) == {"A", "B"}
+
+    def test_mapping_and_keys_both_raise(self):
+        with pytest.raises(ValueError, match="not both"):
+            concat({"A": _make("A"), "B": _make("B")}, keys=["A", "B"])
+
+    def test_label_none_leaves_obs_alone(self):
+        a = _make("A", bam_path="/A.bam")
+        b = _make("B", bam_path="/B.bam")
+        merged = concat([a, b], label=None, index_unique=None)
+        assert list(merged.obs["sample_name"].astype(str)) == ["A"] * 3 + ["B"] * 3
+        assert list(merged.obs_names) == list(a.obs_names) + list(b.obs_names)

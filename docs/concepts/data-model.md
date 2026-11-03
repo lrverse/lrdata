@@ -138,5 +138,6 @@ LongData object with n_obs x n_vars = 2500 x 199442
 - [The transcript catalog](catalog.md) — the structural annotation.
 - [Coordinate conventions](coordinates.md) — how positions are encoded.
 - Reading & writing is via `read_h5lr` / `write_h5lr` (and the Zarr variants);
-  `ld.concat` stacks several `LongData` along cells, merging their catalogs
-  and `uns["bams"]`.
+  `lrdata.concat` stacks several `LongData` along cells (union of features,
+  sample keys read from `obs["sample_name"]`), merging their catalogs and
+  `uns["bams"]`.

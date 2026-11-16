@@ -1,6 +1,7 @@
 # lrdata
 
-<img src="_static/img/lrdata_schema.svg" alt="lrdata schema" align="right" width="320" markdown>
+<img src="_static/img/lrdata_logo.svg#only-light" alt="lrdata logo" align="right" width="280" markdown>
+<img src="_static/img/lrdata_logo_dark.svg#only-dark" alt="lrdata logo" align="right" width="280" markdown>
 
 `lrdata` provides [`LongData`][lrdata.LongData], a
 [MuData](https://mudata.readthedocs.io/) subclass for long-read single-cell

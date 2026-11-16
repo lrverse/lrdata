@@ -1,10 +1,10 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jefferyUstc/lrdata/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/jefferyUstc/lrdata/blob/main/pyproject.toml)
 
-<img
-  src="docs/_static/img/lrdata_schema.svg"
-  class="dark-light" align="right" width="350" alt="lrdata schema"
-/>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/_static/img/lrdata_logo_dark.svg">
+  <img src="docs/_static/img/lrdata_logo.svg" align="right" width="280" alt="lrdata logo">
+</picture>
 
 # lrdata — MuData for long-read single-cell transcriptomics
 

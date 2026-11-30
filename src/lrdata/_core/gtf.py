@@ -1,14 +1,26 @@
 """GTF / GFF3 parsing for :class:`TranscriptCatalog` construction.
 
-GTF rows are recognised by their attribute keys (``gene_id`` /
-``transcript_id``). GFF3 rows are recognised *structurally*: any
-top-level ``*gene`` record is a gene (``gene``, ``ncRNA_gene``,
-``pseudogene``, …), and any other ``ID`` + ``Parent`` record whose
-parent is a gene is a transcript (``mRNA``, ``lnc_RNA``, ``miRNA``,
-``pseudogenic_transcript``, …) — matching literal feature names instead
-would silently drop every non-coding transcript. GFF3 namespace
-prefixes (``gene:`` / ``transcript:``) are stripped so ids match their
-GTF spelling.
+The two formats are told apart row by row from the attribute syntax
+(``key "value"`` or ``key=value``) and read into one structure:
+
+- **A transcript is an id that exon rows name** — through ``transcript_id``
+  in GTF, through ``Parent`` in GFF3, where one exon row may list several
+  parents and counts for each of them. Its fields come from its own record
+  (the GTF ``transcript`` row; the GFF3 record carrying that ``ID``,
+  whatever SO term types it: ``mRNA``, ``lnc_RNA``, ``V_gene_segment``, …).
+  A GTF transcript without such a row is built from its exons, and a GFF3
+  gene whose exons hang directly off it is its own transcript. Records that
+  no exon row names (``TF_binding_site``, ``polyA_site``, an ``mRNA`` with
+  CDS rows only) are not transcripts.
+- **A gene** is a ``gene`` row in GTF and a top-level ``*gene`` record
+  (``gene``, ``ncRNA_gene``, ``pseudogene``, …) in GFF3. A GFF3 transcript
+  belongs to the gene its ``Parent`` chain leads to, so a ``miRNA`` under a
+  ``primary_transcript`` reaches the gene above both.
+- ``exon_number`` is the exon's rank along transcription, derived from the
+  coordinates; an ``exon_number`` attribute is not read.
+- GFF3 namespace prefixes (``gene:`` / ``transcript:``) are stripped so ids
+  match their GTF spelling, and reading stops where the annotation ends
+  (``##FASTA``, or a line starting with ``>``).
 """
 
 from __future__ import annotations
@@ -16,7 +28,7 @@ from __future__ import annotations
 import gzip
 import re
 import warnings
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Iterator, NamedTuple, TextIO
 
@@ -26,11 +38,14 @@ import scipy.sparse as sp
 
 _ATTR_RE: re.Pattern[str] = re.compile(r'(\w+)\s+"([^"]*)"')
 
-_FEAT_TX: frozenset[str] = frozenset({"transcript", "mRNA"})
-_FEAT_EXON: frozenset[str] = frozenset({"exon"})
-_FEAT_CDS: frozenset[str] = frozenset({"CDS"})
-_FEAT_5UTR: frozenset[str] = frozenset({"five_prime_utr", "5UTR", "five_prime_UTR"})
-_FEAT_3UTR: frozenset[str] = frozenset({"three_prime_utr", "3UTR", "three_prime_UTR"})
+#: Feature type → (table, UTR side) of the rows that hang off a transcript.
+_CHILD_KIND: dict[str, tuple[str, str | None]] = {
+    "exon": ("exons", None),
+    "CDS": ("cds", None),
+    **dict.fromkeys(("five_prime_utr", "5UTR", "five_prime_UTR"), ("utr", "5p")),
+    **dict.fromkeys(("three_prime_utr", "3UTR", "three_prime_UTR"), ("utr", "3p")),
+}
+_CHILD_COLS: list[str] = ["tx_id", "side", "chrom", "start", "end", "strand", "frame"]
 
 _JUNCTION_COLS: list[str] = [
     "chrom", "start", "end", "strand", "motif", "canonical", "novel",
@@ -40,14 +55,13 @@ _JUNCTION_COLS: list[str] = [
 
 class _GTFRow(NamedTuple):
     chrom: str
-    source: str
     feature: str
     start: int
     end: int
-    score: str
     strand: str
     frame: str
     attrs: dict[str, str]
+    gff3: bool
     raw: str
 
 
@@ -57,17 +71,13 @@ def _open_text(path: Path) -> TextIO:
     return open(path, "rt")
 
 
-def _parse_attributes(attr_str: str) -> dict[str, str]:
-    quoted = dict(_ATTR_RE.findall(attr_str))
-    if quoted:
-        return quoted
-    attrs: dict[str, str] = {}
-    for field in attr_str.strip().rstrip(";").split(";"):
-        if not field.strip() or "=" not in field:
-            continue
-        key, value = field.split("=", 1)
-        attrs[key.strip()] = value.strip()
-    return attrs
+def _parse_attributes(attr_str: str) -> tuple[dict[str, str], bool]:
+    """The attributes, and whether they are GFF3 ``key=value`` pairs rather than GTF ``key "value"``."""
+    attr_str = attr_str.strip()
+    if _ATTR_RE.match(attr_str):
+        return dict(_ATTR_RE.findall(attr_str)), False
+    pairs = (field.split("=", 1) for field in attr_str.split(";") if "=" in field)
+    return {key.strip(): value.strip() for key, value in pairs}, True
 
 
 def _strip_ns(value: str) -> str:
@@ -75,25 +85,36 @@ def _strip_ns(value: str) -> str:
     return value.split(":", 1)[1] if ":" in value else value
 
 
-def _resolve_id(
-    attrs: dict[str, str], native: str, structural: str,
-) -> str | None:
-    """First id from *native* (GTF attribute) or *structural* (GFF3 ``ID`` /
-    ``Parent``). Structural values are namespace-stripped; multi-value
-    fields (``Parent=a,b``) keep their first entry."""
-    value = attrs.get(native)
-    if value:
-        return value.split(",", 1)[0]
-    value = attrs.get(structural)
-    if value:
-        return _strip_ns(value.split(",", 1)[0])
-    return None
+def _parents(attrs: dict[str, str]) -> list[str]:
+    """Every id in a GFF3 ``Parent`` attribute, namespace-stripped."""
+    return [_strip_ns(p) for p in attrs.get("Parent", "").split(",") if p]
 
 
-def _tx_fields(
-    row: _GTFRow, attrs: dict[str, str], gid: str, tid: str,
-) -> dict[str, object]:
+def _gene_of(tid: str, records: dict[str, _GTFRow], gene_rows: dict[str, dict]) -> str:
+    """Follow GFF3 ``Parent`` links up from *tid* to its gene.
+
+    The walk ends at a gene record, at an id with no record (a gene absent
+    from the file) or at a record without a parent, which is then its own gene.
+    """
+    seen = {tid}
+    gid = tid
+    while gid not in gene_rows and gid in records:
+        parents = _parents(records[gid].attrs)
+        if not parents:
+            break
+        if len(parents) > 1 or parents[0] in seen:
+            raise ValueError(
+                f"transcript {tid!r}: record {gid!r} has parents {parents!r}; "
+                f"a transcript belongs to one gene"
+            )
+        gid = parents[0]
+        seen.add(gid)
+    return gid
+
+
+def _tx_fields(row: _GTFRow, gid: str, tid: str) -> dict[str, object]:
     """The transcripts-table fields for one transcript-level record."""
+    attrs = row.attrs
     return {
         "gene_id": gid,
         "chrom": row.chrom,
@@ -115,9 +136,11 @@ def _tx_fields(
 
 
 def _iter_gtf(path: Path) -> Iterator[_GTFRow]:
-    """Yield parsed rows from a GTF, skipping comment / empty lines."""
+    """Yield parsed rows up to the end of the annotation, skipping comment / empty lines."""
     with _open_text(path) as fh:
         for line_no, raw in enumerate(fh, start=1):
+            if raw.startswith(("##FASTA", ">")):
+                return
             if not raw.strip() or raw.startswith("#"):
                 continue
             fields = raw.rstrip("\n").split("\t")
@@ -135,18 +158,8 @@ def _iter_gtf(path: Path) -> Iterator[_GTFRow]:
                     f"GTF parse error at {path}:{line_no}: "
                     f"non-integer coordinate.\n  Line: {raw[:120]!r}"
                 ) from e
-            yield _GTFRow(
-                chrom=fields[0],
-                source=fields[1],
-                feature=fields[2],
-                start=start,
-                end=end,
-                score=fields[5],
-                strand=fields[6],
-                frame=fields[7],
-                attrs=_parse_attributes(fields[8]),
-                raw=raw,
-            )
+            attrs, gff3 = _parse_attributes(fields[8])
+            yield _GTFRow(fields[0], fields[2], start, end, fields[6], fields[7], attrs, gff3, raw)
 
 
 def _cover_transcripts(genes: pd.DataFrame, transcripts: pd.DataFrame, spans: pd.DataFrame) -> None:
@@ -169,10 +182,11 @@ def _cover_transcripts(genes: pd.DataFrame, transcripts: pd.DataFrame, spans: pd
 def parse_gtf(path: str | Path) -> dict[str, object]:
     """Parse a GTF/GFF3 into the table set required by :class:`TranscriptCatalog`.
 
-    See the module docstring for how GFF3 gene/transcript levels are
-    recognised structurally and namespace prefixes stripped. Child rows
-    whose parent never resolves to a transcript-level record are dropped
-    with a warning.
+    The module docstring states what counts as a transcript and a gene in
+    each format. Three things are reported as warnings: exon / CDS / UTR rows
+    that belong to no transcript (dropped), records under a gene that no exon
+    row names (not transcripts), and transcripts whose CDS rows overlap (an
+    alternative start codon or a ribosomal frameshift; kept as given).
 
     Every gene spans its transcripts: an extended annotation can add
     isoforms beyond a gene record, and a gene's extent is what read walks
@@ -195,34 +209,46 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
     FileNotFoundError
         The path does not exist.
     ValueError
-        The file is malformed, lacks required attributes, contains
-        pathological exon overlap, or places a transcript on another
-        chromosome or strand than its gene.
+        The file is malformed, lacks required attributes, has no exon row
+        that belongs to a transcript, lists one parent twice on a row or
+        several genes for a transcript, contains overlapping exons within a
+        transcript, or places a transcript on another chromosome or strand
+        than its gene.
     """
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"GTF not found: {path}")
 
     gene_rows: dict[str, dict[str, object]] = {}
-    tx_rows: dict[str, dict[str, object]] = {}
-    exon_rows: list[dict[str, object]] = []
-    cds_rows: list[dict[str, object]] = []
-    utr_rows: list[dict[str, object]] = []
-    deferred_tx: list[tuple[str, str, dict[str, object]]] = []
-    gene_labels_from_tx: dict[str, dict[str, str]] = {}
-
-    exon_counter: dict[str, int] = defaultdict(int)
+    records: dict[str, _GTFRow] = {}
+    first_exon: dict[str, _GTFRow] = {}
+    children: dict[str, list[tuple]] = {"exons": [], "cds": [], "utr": []}
+    n_dropped = 0
 
     for row in _iter_gtf(path):
         a = row.attrs
+        kind = _CHILD_KIND.get(row.feature)
 
-        if row.feature.lower().endswith("gene") and "Parent" not in a:
-            gid = _resolve_id(a, "gene_id", "ID")
-            if gid is None:
-                raise ValueError(
-                    f"gene feature missing 'gene_id' or 'ID' attribute: "
-                    f"{row.raw[:120]!r}"
-                )
+        if kind is not None:
+            if row.gff3:
+                owners = _parents(a)
+                if len(set(owners)) < len(owners):
+                    raise ValueError(f"{row.feature} row names one parent twice: {row.raw[:120]!r}")
+                n_dropped += not owners
+            elif a.get("transcript_id"):
+                owners = [a["transcript_id"]]
+                if kind[0] == "exons":
+                    first_exon.setdefault(owners[0], row)
+            else:
+                raise ValueError(f"{row.feature} row without a 'transcript_id': {row.raw[:120]!r}")
+            children[kind[0]] += [
+                (tid, kind[1], row.chrom, row.start, row.end, row.strand, row.frame) for tid in owners
+            ]
+
+        elif row.feature.lower().endswith("gene") and "Parent" not in a:
+            gid = _strip_ns(a.get("ID", "")) if row.gff3 else a.get("gene_id")
+            if not gid:
+                raise ValueError(f"gene row without a 'gene_id' or 'ID': {row.raw[:120]!r}")
             gene_rows.setdefault(
                 gid,
                 {
@@ -230,138 +256,84 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
                     "start": row.start,
                     "end": row.end,
                     "strand": row.strand,
-                    "biotype": (
-                        a.get("gene_biotype")
-                        or a.get("gene_type")
-                        or a.get("biotype")
-                        or ""
-                    ),
+                    "biotype": a.get("gene_biotype") or a.get("gene_type") or a.get("biotype") or "",
                     "name": a.get("gene_name") or a.get("Name") or "",
                 },
             )
+            if row.gff3:
+                records.setdefault(gid, row)
 
-        elif row.feature in _FEAT_TX:
-            tid = _resolve_id(a, "transcript_id", "ID")
-            gid = _resolve_id(a, "gene_id", "Parent")
-            if tid is None or gid is None:
-                raise ValueError(
-                    f"transcript feature missing transcript ID or gene "
-                    f"parent: {row.raw[:120]!r}"
-                )
-            tx_rows.setdefault(tid, _tx_fields(row, a, gid, tid))
-            gene_labels_from_tx.setdefault(gid, {
-                "biotype": a.get("gene_biotype") or a.get("gene_type") or "",
-                "name": a.get("gene_name") or "",
-            })
+        elif row.gff3:
+            if "ID" in a:
+                records.setdefault(_strip_ns(a["ID"]), row)
 
-        elif row.feature in _FEAT_EXON:
-            tid = _resolve_id(a, "transcript_id", "Parent")
-            if tid is None:
-                raise ValueError(
-                    f"exon feature missing 'transcript_id' or 'Parent': "
-                    f"{row.raw[:120]!r}"
-                )
-            exon_number = a.get("exon_number")
-            if exon_number is None:
-                exon_counter[tid] += 1
-                exon_number_val = exon_counter[tid]
-            else:
-                exon_number_val = int(exon_number)
-            exon_rows.append(
-                {
-                    "tx_id": tid,
-                    "exon_number": exon_number_val,
-                    "chrom": row.chrom,
-                    "start": row.start,
-                    "end": row.end,
-                    "strand": row.strand,
-                }
-            )
+        elif row.feature == "transcript":
+            if not a.get("transcript_id") or not a.get("gene_id"):
+                raise ValueError(f"transcript row without a 'transcript_id' or 'gene_id': {row.raw[:120]!r}")
+            records.setdefault(a["transcript_id"], row)
 
-        elif row.feature in _FEAT_CDS:
-            tid = _resolve_id(a, "transcript_id", "Parent")
-            if tid is None:
-                raise ValueError(
-                    f"CDS feature missing 'transcript_id' or 'Parent': "
-                    f"{row.raw[:120]!r}"
-                )
-            cds_rows.append(
-                {
-                    "tx_id": tid,
-                    "chrom": row.chrom,
-                    "start": row.start,
-                    "end": row.end,
-                    "strand": row.strand,
-                    "frame": row.frame,
-                }
-            )
+    tables = {name: pd.DataFrame(rows, columns=_CHILD_COLS) for name, rows in children.items()}
 
-        elif row.feature in _FEAT_5UTR:
-            tid = _resolve_id(a, "transcript_id", "Parent")
-            if tid is None:
-                raise ValueError(
-                    f"5'UTR feature missing 'transcript_id' or 'Parent': "
-                    f"{row.raw[:120]!r}"
-                )
-            utr_rows.append(
-                {
-                    "tx_id": tid,
-                    "side": "5p",
-                    "chrom": row.chrom,
-                    "start": row.start,
-                    "end": row.end,
-                }
-            )
+    tx_rows: dict[str, dict[str, object]] = {}
+    gene_labels_from_tx: dict[str, dict[str, str]] = {}
+    extents = tables["exons"].groupby("tx_id", sort=False).agg(start=("start", "min"), end=("end", "max"))
+    for tid, lo, hi in extents.itertuples():
+        row = records.get(tid)
+        if row is None:
+            if tid not in first_exon:
+                continue
+            row = first_exon[tid]._replace(start=lo, end=hi)
+        gid = _gene_of(tid, records, gene_rows) if row.gff3 else row.attrs.get("gene_id")
+        if not gid:
+            raise ValueError(f"transcript {tid!r} has no 'gene_id': {row.raw[:120]!r}")
+        tx_rows[tid] = _tx_fields(row, gid, tid)
+        gene_labels_from_tx.setdefault(gid, {
+            "biotype": row.attrs.get("gene_biotype") or row.attrs.get("gene_type") or "",
+            "name": row.attrs.get("gene_name") or "",
+        })
 
-        elif row.feature in _FEAT_3UTR:
-            tid = _resolve_id(a, "transcript_id", "Parent")
-            if tid is None:
-                raise ValueError(
-                    f"3'UTR feature missing 'transcript_id' or 'Parent': "
-                    f"{row.raw[:120]!r}"
-                )
-            utr_rows.append(
-                {
-                    "tx_id": tid,
-                    "side": "3p",
-                    "chrom": row.chrom,
-                    "start": row.start,
-                    "end": row.end,
-                }
-            )
-
-        elif "ID" in a and "Parent" in a:
-            # GFF3 transcript-level record of any SO type (lnc_RNA, miRNA,
-            # pseudogenic_transcript, …); resolved against the gene set
-            # after the pass, since genes may appear later in the file.
-            tid = _strip_ns(a["ID"].split(",", 1)[0])
-            gid = _strip_ns(a["Parent"].split(",", 1)[0])
-            deferred_tx.append((tid, gid, _tx_fields(row, a, gid, tid)))
-
-    for tid, gid, fields in deferred_tx:
-        if gid in gene_rows:
-            tx_rows.setdefault(tid, fields)
-
-    n_orphan = sum(
-        1
-        for rows_ in (exon_rows, cds_rows, utr_rows)
-        for r in rows_
-        if r["tx_id"] not in tx_rows
-    )
-    if n_orphan:
+    kept = {name: table["tx_id"].isin(tx_rows) for name, table in tables.items()}
+    n_dropped += sum(int((~keep).sum()) for keep in kept.values())
+    if n_dropped:
         warnings.warn(
-            f"parse_gtf: dropped {n_orphan} exon/CDS/UTR row(s) whose "
-            f"parent is not a recognised transcript-level record ({path}).",
+            f"parse_gtf: dropped {n_dropped} exon/CDS/UTR row(s) that belong to no "
+            f"transcript, i.e. to no id that exon rows name ({path}).",
             stacklevel=2,
         )
-        exon_rows = [r for r in exon_rows if r["tx_id"] in tx_rows]
-        cds_rows = [r for r in cds_rows if r["tx_id"] in tx_rows]
-        utr_rows = [r for r in utr_rows if r["tx_id"] in tx_rows]
+    exons, cds, utr = (tables[name][kept[name]].reset_index(drop=True) for name in ("exons", "cds", "utr"))
+    if exons.empty:
+        raise ValueError(f"GTF {path} contains no exon rows that belong to a transcript.")
 
-    if not tx_rows:
-        raise ValueError(f"GTF {path} contains no transcript rows.")
-    if not exon_rows:
-        raise ValueError(f"GTF {path} contains no exon rows.")
+    exonless = Counter(
+        row.feature
+        for rid, row in records.items()
+        if rid not in tx_rows and rid not in gene_rows
+        and (not row.gff3 or any(p in gene_rows for p in _parents(row.attrs)))
+    )
+    if exonless:
+        warnings.warn(
+            f"parse_gtf: {sum(exonless.values())} record(s) under a gene have no exon rows "
+            f"and are not transcripts: {dict(exonless)} ({path}).",
+            stacklevel=2,
+        )
+
+    by_start = cds.sort_values(["tx_id", "start"], kind="stable")
+    same_tx = by_start["tx_id"].to_numpy()[1:] == by_start["tx_id"].to_numpy()[:-1]
+    overlap = same_tx & (by_start["start"].to_numpy()[1:] <= by_start["end"].to_numpy()[:-1])
+    if overlap.any():
+        hit = pd.unique(by_start["tx_id"].to_numpy()[1:][overlap])
+        warnings.warn(
+            f"parse_gtf: {len(hit)} transcript(s) have overlapping CDS rows, e.g. "
+            f"{list(hit[:3])!r} — several CDSs of one transcript, or a ribosomal "
+            f"frameshift; the rows are kept as given ({path}).",
+            stacklevel=2,
+        )
+
+    along = exons["start"].where(exons["strand"] != "-", -exons["start"])
+    exons.insert(1, "exon_number", along.groupby(exons["tx_id"]).rank(method="first").astype(np.int64))
+    exons = exons.drop(columns=["side", "frame"])
+    cds = cds.drop(columns="side") if len(cds) else None
+    utr = utr.drop(columns=["strand", "frame"]) if len(utr) else None
 
     transcripts = pd.DataFrame.from_dict(tx_rows, orient="index")
     transcripts.index.name = "tx_id"
@@ -374,10 +346,6 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
     genes = pd.DataFrame.from_dict(gene_rows, orient="index")
     genes.index.name = "gene_id"
     _cover_transcripts(genes, transcripts, spans)
-
-    exons = pd.DataFrame(exon_rows)
-    cds = pd.DataFrame(cds_rows) if cds_rows else None
-    utr = pd.DataFrame(utr_rows) if utr_rows else None
 
     junctions, tx2junctions = _build_junctions(transcripts, exons)
 

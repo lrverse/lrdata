@@ -1,121 +1,274 @@
-"""Tests for ``lrdata._core.splice_graph``: per-gene splice graphs and their bubbles."""
+"""Tests for ``lrdata._core.splice_graph``: per-gene splicing graphs and their bubbles."""
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import sys
+from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from lrdata import TranscriptCatalog
 
+DATA = Path(__file__).parent / "data"
 
-def _site(*positions):
-    return tuple(("site", p) for p in positions)
-
-
-def _paths(bubble):
-    """``{path: transcripts}`` of a bubble, independent of enumeration order."""
-    return {tuple(p): txs for p, txs in zip(bubble.paths, bubble.path_transcripts)}
-
-
-_SE = {"in": [(100, 200), (400, 500), (700, 800)], "out": [(100, 200), (700, 800)]}
-
-
-@pytest.mark.parametrize("include_termini", [True, False])
-@pytest.mark.parametrize(
-    "strand, source, sink, detour",
-    [("+", 200, 700, _site(200, 400, 500, 700)), ("-", 700, 200, _site(700, 500, 400, 200))],
-)
-def test_cassette_exon_is_se(gene_catalog, include_termini, strand, source, sink, detour):
-    sg = gene_catalog(_SE, strand=strand).build_splice_graph("G", include_termini=include_termini)
-    assert {kind for kind, _ in sg.graph.nodes} == ({"site", "TSS", "PAS"} if include_termini else {"site"})
-    [bubble] = sg.bubbles
-    assert (bubble.type, bubble.source, bubble.sink) == ("SE", ("site", source), ("site", sink))
-    assert _paths(bubble) == {detour: ["in"], _site(source, sink): ["out"]}
+# Exon layouts as read on the + strand; the − column is the same coordinates on the − strand.
+LAYOUTS = {
+    "cassette exon": (
+        {"in": [(100, 200), (400, 500), (700, 800)], "out": [(100, 200), (700, 800)]},
+        ["0,1-2^"], ["0,1-2^"],
+    ),
+    "alternative exon end": (
+        {"a": [(50, 80), (100, 200), (700, 800)], "b": [(50, 80), (100, 250), (700, 800)]},
+        ["1^,2^"], ["1-,2-"],
+    ),
+    "alternative exon start": (
+        {"a": [(100, 200), (600, 800), (900, 950)], "b": [(100, 200), (700, 800), (900, 950)]},
+        ["1-,2-"], ["1^,2^"],
+    ),
+    "retained intron of a two-exon gene": (
+        {"spliced": [(100, 200), (400, 500)], "retained": [(100, 500)]},
+        ["0,1^2-"], ["0,1^2-"],
+    ),
+    "shared TSS, first exon ends differ": (
+        {"a": [(100, 200), (700, 800)], "b": [(100, 250), (700, 800)]},
+        ["1^,2^"], ["1-,2-"],
+    ),
+    "alternative first exons": (
+        {"a": [(100, 200), (700, 800), (900, 950)], "b": [(400, 500), (700, 800), (900, 950)]},
+        ["1[2^,3[4^"], ["1-2],3-4]"],
+    ),
+    "alternative last exons": (
+        {"a": [(50, 80), (100, 200), (400, 500)], "b": [(50, 80), (100, 200), (700, 800)]},
+        ["1-2],3-4]"], ["1[2^,3[4^"],
+    ),
+    "mutually exclusive exons": (
+        {"a": [(100, 200), (300, 400), (900, 1000)], "b": [(100, 200), (600, 700), (900, 1000)]},
+        ["1-2^,3-4^"], ["1-2^,3-4^"],
+    ),
+    "one-base cassette exon": (
+        {"in": [(100, 200), (400, 400), (700, 800)], "out": [(100, 200), (700, 800)]},
+        ["0,1-2^"], ["0,1-2^"],
+    ),
+    "cassette exon whose start an alternative first exon also splices to": (
+        {"in": [(100, 200), (400, 500), (700, 800)], "out": [(100, 200), (700, 800)],
+         "alt": [(250, 300), (400, 500), (700, 800)]},
+        ["0,1-2^", "1[2^,1[2^5-6^,3[4^5-6^", "1[2^,3[4^"],
+        ["0,1-2^", "1-2],3-4]", "1-2^3-4],1-2^5-6],5-6]"],
+    ),
+    "two independent cassette exons": (
+        {"both": [(100, 200), (300, 400), (500, 600), (700, 800)],
+         "first": [(100, 200), (300, 400), (700, 800)],
+         "second": [(100, 200), (500, 600), (700, 800)]},
+        ["0,1-2^", "0,1-2^", "1-2^,1-2^3-4^,3-4^"], ["0,1-2^", "0,1-2^", "1-2^,1-2^3-4^,3-4^"],
+    ),
+    "alternative exon end plus an isoform skipping the exon": (
+        {"a": [(100, 200), (300, 400), (700, 800)], "b": [(100, 200), (300, 450), (700, 800)],
+         "skip": [(100, 200), (700, 800)]},
+        ["0,1-2^,1-3^", "1^,2^"], ["0,1-3^,2-3^", "1-,2-"],
+    ),
+}
+NAMES = {"0,1-2^": "SE", "1^,2^": "A5SS", "1-,2-": "A3SS", "0,1^2-": "RI", "1-2^,3-4^": "MX",
+         "1[2^,3[4^": "AFE", "1-2],3-4]": "ALE"}
 
 
 @pytest.mark.parametrize("strand", ["+", "-"])
-def test_retained_intron_is_ri(gene_catalog, strand):
-    cat = gene_catalog({
-        "spliced": [(100, 150), (200, 300), (400, 500), (600, 700)],
-        "retained": [(100, 150), (200, 500), (600, 700)],
-    }, strand=strand)
-    [bubble] = cat.build_splice_graph("G").bubbles
-    assert bubble.type == "RI"
-    assert sorted(_paths(bubble).values()) == [["retained"], ["spliced"]]
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_layout_gives_its_as_codes(gene_catalog, layout, strand):
+    txs, plus, minus = LAYOUTS[layout]
+    bubbles = gene_catalog(txs, strand=strand).build_splice_graph("G").bubbles
+    expected = plus if strand == "+" else minus
+    assert sorted(bubbles["ascode"]) == expected
+    assert sorted(bubbles["type"]) == sorted(NAMES.get(code, "COMPLEX") for code in expected)
+    assert (bubbles["d"] == bubbles["ascode"].str.count(",") + 1).all()
 
 
-@pytest.mark.parametrize("strand", ["+", "-"])
-def test_mutually_exclusive_exons_are_mx(gene_catalog, strand):
-    cat = gene_catalog({
-        "a": [(100, 200), (300, 400), (900, 1000)],
-        "b": [(100, 200), (600, 700), (900, 1000)],
-    }, strand=strand)
-    [bubble] = cat.build_splice_graph("G").bubbles
-    assert bubble.type == "MX"
-    assert sorted(_paths(bubble).values()) == [["a"], ["b"]]
-
-
-def test_three_paths_are_complex_and_the_enumeration_is_capped(gene_catalog):
-    cat = gene_catalog({
-        "a": [(100, 200), (300, 400), (900, 1000)],
-        "b": [(100, 200), (600, 700), (900, 1000)],
-        "skip": [(100, 200), (900, 1000)],
-    })
-    [bubble] = cat.build_splice_graph("G").bubbles
-    assert bubble.type == "COMPLEX"
-    assert sorted(_paths(bubble).values()) == [["a"], ["b"], ["skip"]]
-    [capped] = cat.build_splice_graph("G", max_paths_per_bubble=2).bubbles
-    assert len(capped.paths) == 2
-
-
-def test_consecutive_events_are_separate_bubbles(gene_catalog):
-    # Both cassettes are skipped by one transcript: two SE bubbles, never one spanning both.
-    sg = gene_catalog({
-        "all": [(100, 200), (300, 400), (500, 600), (700, 800), (900, 1000)],
-        "skips": [(100, 200), (500, 600), (900, 1000)],
-    }).build_splice_graph("G")
-    assert [(b.type, b.source, b.sink) for b in sg.bubbles] == [
-        ("SE", ("site", 200), ("site", 500)), ("SE", ("site", 600), ("site", 900)),
+def test_cassette_exon_tables(gene_catalog):
+    sg = gene_catalog(LAYOUTS["cassette exon"][0], strand="-").build_splice_graph("G")
+    assert repr(sg) == "<SpliceGraph gene='G' sites=8 edges=8 bubbles=1>"
+    assert sg.sites["pos"].tolist() == [pd.NA, 800, 700, 500, 400, 200, 100, pd.NA]
+    assert sg.sites["kind"].tolist() == ["R", *["exon_start", "exon_end"] * 3, "L"]
+    assert sg.tx_paths.to_dict() == {"in": [0, 1, 2, 3, 4, 5, 6, 7], "out": [0, 1, 2, 5, 6, 7]}
+    assert sg.edges.to_dict("records") == [
+        {"source": 0, "target": 1, "kind": "terminal", "tx_ids": ["in", "out"]},
+        {"source": 1, "target": 2, "kind": "exon", "tx_ids": ["in", "out"]},
+        {"source": 2, "target": 3, "kind": "intron", "tx_ids": ["in"]},
+        {"source": 2, "target": 5, "kind": "intron", "tx_ids": ["out"]},
+        {"source": 3, "target": 4, "kind": "exon", "tx_ids": ["in"]},
+        {"source": 4, "target": 5, "kind": "intron", "tx_ids": ["in"]},
+        {"source": 5, "target": 6, "kind": "exon", "tx_ids": ["in", "out"]},
+        {"source": 6, "target": 7, "kind": "terminal", "tx_ids": ["in", "out"]},
     ]
+    assert sg.bubbles.to_dict("records") == [{
+        "source": 2, "sink": 5, "d": 2, "ascode": "0,1-2^", "type": "SE",
+        "paths": [[], [3, 4]], "transcripts": [["out"], ["in"]],
+    }]
 
 
 def test_single_isoform_has_no_bubbles(gene_catalog):
     sg = gene_catalog({"t1": [(100, 200), (400, 500)]}).build_splice_graph("G")
-    assert sg.bubbles == []
-    assert repr(sg) == "<SpliceGraph gene='G' nodes=4 edges=3 bubbles=0>"
+    assert sg.bubbles.empty
+    assert list(sg.bubbles.columns) == ["source", "sink", "d", "ascode", "type", "paths", "transcripts"]
 
 
-@pytest.mark.parametrize(
-    "gene_id, error, match",
-    [
-        ("ghost", KeyError, "not in catalog.genes"),
-        ("lonely", ValueError, "has no transcripts"),
-        ("bare", ValueError, "has no exons"),
-        ("unstranded", ValueError, "unparseable strand '.'"),
-    ],
-)
-def test_genes_without_a_graph_raise(gtf_file, gene_id, error, match):
+def _random_gene(rng):
+    """2–6 transcripts, each a random subset of non-overlapping exons drawn from a shared pool."""
+    cuts = np.sort(rng.choice(np.arange(100, 2000, 10), size=16, replace=False))
+    pool = [(int(a), int(b) - 3) for a, b in zip(cuts[:-1], cuts[1:])]
+    pool += [(a, b - 4) for a, b in pool[::3]] + [(a + 4, b) for a, b in pool[1::3]]
+    txs = {}
+    for k in range(rng.integers(2, 7)):
+        chosen, end = [], 0
+        for a, b in sorted(pool):
+            if a > end and rng.random() < 0.4:
+                chosen.append((a, b))
+                end = b
+        txs[f"t{k}"] = chosen or [pool[0]]
+    return txs
+
+
+@pytest.fixture(scope="module")
+def random_genes():
+    rng = np.random.default_rng(0)
+    return [_random_gene(rng) for _ in range(40)]
+
+
+def _bubbles_by_definition(tx_paths):
+    """Every bubble straight from the definition, over all site pairs: ``{(i, j): {variant: transcripts}}``."""
+    n = max(map(max, tx_paths))
+    found = {}
+    for i in range(n):
+        for j in range(i + 1, n + 1):
+            inner = {t: tuple(s for s in p if i < s < j) for t, p in tx_paths.items() if i in p and j in p}
+            if len(inner) < 2 or set.intersection(*map(set, inner.values())):
+                continue
+            variants = {}
+            for t, chain in inner.items():
+                variants.setdefault(chain, []).append(t)
+            if len(variants) >= 2:
+                found[i, j] = variants
+    return found
+
+
+def _variants(bubbles):
+    return {
+        (b.source, b.sink): dict(zip(map(tuple, b.paths), b.transcripts)) for b in bubbles.itertuples()
+    }
+
+
+def test_bubbles_equal_the_definition_over_all_site_pairs(gene_catalog, random_genes):
+    n_bubbles = 0
+    for txs in random_genes:
+        sg = gene_catalog(txs).build_splice_graph("G")
+        assert _variants(sg.bubbles) == _bubbles_by_definition(sg.tx_paths)
+        n_bubbles += len(sg.bubbles)
+    assert n_bubbles > 200
+
+
+def test_mirrored_gene_has_the_same_bubbles(gene_catalog, random_genes):
+    for txs in random_genes[:15]:
+        mirrored = {t: [(3000 - e, 3000 - s) for s, e in exons] for t, exons in txs.items()}
+        plus = gene_catalog(txs, strand="+").build_splice_graph("G")
+        minus = gene_catalog(mirrored, strand="-").build_splice_graph("G")
+        pd.testing.assert_frame_equal(plus.bubbles, minus.bubbles)
+        pd.testing.assert_frame_equal(plus.edges, minus.edges)
+        assert (3000 - minus.sites["pos"]).tolist() == plus.sites["pos"].tolist()
+
+
+def test_graph_tables_agree_with_each_other(gene_catalog, random_genes):
+    for txs in random_genes[:15]:
+        sg = gene_catalog(txs).build_splice_graph("G")
+        kind = sg.sites["kind"]
+        edges = sg.edges.set_index(["source", "target"])
+        assert edges.index.is_unique
+        used = {(u, v, t) for t, path in sg.tx_paths.items() for u, v in zip(path, path[1:])}
+        assert used == {(u, v, t) for (u, v), txs_ in edges["tx_ids"].items() for t in txs_}
+        for (u, v), edge_kind in edges["kind"].items():
+            expected = {("exon_start", "exon_end"): "exon", ("exon_end", "exon_start"): "intron"}
+            assert edge_kind == expected.get((kind[u], kind[v]), "terminal")
+
+
+def test_without_termini_only_the_virtual_ends_go(gene_catalog, random_genes):
+    for txs in random_genes[:15]:
+        cat = gene_catalog(txs)
+        full, inner = cat.build_splice_graph("G"), cat.build_splice_graph("G", include_termini=False)
+        last = full.sites.index[-1]
+        pd.testing.assert_frame_equal(inner.sites, full.sites.iloc[1:-1])
+        assert set(inner.sites["kind"]) == {"exon_start", "exon_end"}
+        assert inner.tx_paths.to_dict() == {t: p[1:-1] for t, p in full.tx_paths.items()}
+        assert "terminal" not in set(inner.edges["kind"])
+        kept = full.bubbles[(full.bubbles["source"] != 0) & (full.bubbles["sink"] != last)]
+        pd.testing.assert_frame_equal(inner.bubbles, kept.reset_index(drop=True))
+        assert not inner.bubbles["ascode"].str.contains(r"[\[\]]").any()
+
+
+@pytest.fixture(scope="module")
+def suppa2_catalog():
+    return TranscriptCatalog.from_gtf(DATA / "suppa2_vM24_subset.gtf.gz")
+
+
+@pytest.fixture(scope="module")
+def suppa2_event_keys():
+    """SUPPA2's own events as ``(gene, type, coordinates)``."""
+    keys = set()
+    for event_id in pd.read_csv(DATA / "suppa2_vM24_subset_strict.ioe.gz", sep="\t")["event_id"]:
+        gene, rest = event_id.split(";")
+        kind, _chrom, *coords, _strand = rest.split(":")
+        keys.add((gene, kind, frozenset(int(x) for c in coords for x in c.split("-"))))
+    return keys
+
+
+def test_named_bubbles_are_suppa2_events(suppa2_catalog, suppa2_event_keys):
+    """Every named bubble is an event SUPPA2 ``generateEvents`` reports with the same type and sites.
+
+    A SUPPA2 id holds every site of an SE / RI / MX event; an A5 / AF id
+    lacks the upstream flank and an A3 / AL id the downstream one. The
+    converse does not hold: SUPPA2 lists pairwise events, and a bubble with
+    three variants holds several of them.
+    """
+    suppa2_type = {"A5SS": "A5", "A3SS": "A3", "AFE": "AF", "ALE": "AL"}
+    without_source, without_sink = {"A5SS", "AFE"}, {"A3SS", "ALE"}
+    seen = set()
+    for gene in suppa2_catalog.genes.index:
+        sg = suppa2_catalog.build_splice_graph(gene)
+        pos = sg.sites["pos"]
+        for b in sg.bubbles[sg.bubbles["type"] != "COMPLEX"].itertuples():
+            sites = {s for path in b.paths for s in path}
+            sites |= set() if b.type in without_source else {b.source}
+            sites |= set() if b.type in without_sink else {b.sink}
+            key = (gene, suppa2_type.get(b.type, b.type), frozenset(int(pos[s]) for s in sites))
+            assert key in suppa2_event_keys, (gene, b)
+            seen.add((b.type, sg.strand))
+    assert {t for t, _ in seen} == {"SE", "A5SS", "A3SS", "RI", "MX", "AFE", "ALE"}
+    assert {s for _, s in seen} == {"+", "-"}
+
+
+def test_genes_without_a_graph_raise(gtf_file):
     cat = TranscriptCatalog.from_gtf(gtf_file(
         """\
         chr1	t	gene	1	50	.	+	.	gene_id "lonely";
-        chr1	t	transcript	100	300	.	+	.	gene_id "bare"; transcript_id "b1";
-        chr1	t	transcript	400	900	.	.	.	gene_id "unstranded"; transcript_id "u1";
         chr1	t	exon	400	500	.	.	.	gene_id "unstranded"; transcript_id "u1";
         chr1	t	exon	800	900	.	.	.	gene_id "unstranded"; transcript_id "u1";
         """
     ))
-    with pytest.raises(error, match=match):
-        cat.build_splice_graph(gene_id)
+    with pytest.raises(KeyError, match="'ghost' not in genes"):
+        cat.build_splice_graph("ghost")
+    with pytest.raises(ValueError, match="'lonely' has no transcripts"):
+        cat.build_splice_graph("lonely")
+    with pytest.raises(ValueError, match=r"has strand '\.'"):
+        cat.build_splice_graph("unstranded")
 
 
-def test_missing_networkx_names_the_extra(monkeypatch):
-    find_spec = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util, "find_spec", lambda name, *a: None if name == "networkx" else find_spec(name, *a),
-    )
-    monkeypatch.delitem(sys.modules, "lrdata._core.splice_graph")
-    with pytest.raises(ImportError, match=r"pip install 'lrdata\[graph\]'"):
-        importlib.import_module("lrdata._core.splice_graph")
+@pytest.mark.parametrize(
+    "edit, match",
+    [
+        (lambda exons: exons[exons["tx_id"] != "tx2"], r"transcript\(s\) \['tx2'\] of gene 'gene1' have no exons"),
+        (lambda exons: exons.assign(start=exons["start"].replace(400, 150)), "'tx1' has overlapping exons"),
+        (lambda exons: exons.assign(strand=["+", "+", "-", "+", "+"]), "exons off its chromosome or strand"),
+        (lambda exons: exons.assign(chrom=["chr1", "chr2", "chr1", "chr1", "chr1"]), "exons off its chromosome"),
+    ],
+)
+def test_inconsistent_exon_tables_raise(minimal_catalog, edit, match):
+    minimal_catalog.exons = edit(minimal_catalog.exons)
+    with pytest.raises(ValueError, match=match):
+        minimal_catalog.build_splice_graph("gene1")

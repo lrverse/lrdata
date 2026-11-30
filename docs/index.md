@@ -24,13 +24,12 @@ lrdata is the container only: it does no plotting and never reads a BAM.
 pip install git+https://github.com/jefferyUstc/lrdata
 ```
 
-or from a clone, adding the optional `graph` extra (networkx) for
-[splice graphs](concepts/splice-graphs.md):
+or from a clone:
 
 ```bash
 git clone https://github.com/jefferyUstc/lrdata
 cd lrdata
-pip install -e ".[graph]"
+pip install -e .
 ```
 
 ## Quickstart

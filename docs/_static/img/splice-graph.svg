@@ -1,57 +1,67 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 300" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-  <text x="30" y="30" font-size="21" font-weight="700" fill="#2D3748">A per-gene splice graph &amp; one bubble</text>
-  <text x="30" y="51" font-size="12" fill="#6B7280">nodes = splice sites (TSS/PAS are terminal sentinels) &#183; edges = exon / intron</text>
+  <text x="30" y="30" font-size="21" font-weight="700" fill="#2D3748">A per-gene splicing graph &amp; one bubble</text>
+  <text x="30" y="51" font-size="12" fill="#6B7280">nodes = exon starts and ends, between a virtual root R and leaf L &#183; edges = exon / intron</text>
 
-  <!-- exon edges along the baseline (E1, E3 neutral) -->
+  <!-- terminal edges R->1 and 6->L -->
+  <g stroke="#9CA3AF" stroke-width="1.6" stroke-dasharray="4 3">
+    <line x1="40" y1="180" x2="110" y2="180"/>
+    <line x1="610" y1="180" x2="680" y2="180"/>
+  </g>
+
+  <!-- exon edges shared by both transcripts (E1, E3) -->
   <g stroke="#3B6FB6" stroke-width="5" stroke-linecap="round">
-    <line x1="70" y1="180" x2="190" y2="180"/>   <!-- E1: TSS->200 -->
-    <line x1="520" y1="180" x2="640" y2="180"/>  <!-- E3: 500->PAS -->
+    <line x1="110" y1="180" x2="210" y2="180"/>
+    <line x1="510" y1="180" x2="610" y2="180"/>
   </g>
 
-  <!-- path 1 (tx1, via E2): intron1 + exon E2 + intron2 -->
+  <!-- variant of tx1: intron, exon E2, intron -->
   <g fill="none" stroke="#2E7D32" stroke-width="2.4">
-    <path d="M190,180 Q245,150 300,180"/>
-    <path d="M410,180 Q465,150 520,180"/>
+    <path d="M210,180 Q260,150 310,180"/>
+    <path d="M410,180 Q460,150 510,180"/>
   </g>
-  <line x1="300" y1="180" x2="410" y2="180" stroke="#2E7D32" stroke-width="5" stroke-linecap="round"/>
+  <line x1="310" y1="180" x2="410" y2="180" stroke="#2E7D32" stroke-width="5" stroke-linecap="round"/>
 
-  <!-- path 2 (tx2, skip): one long intron -->
-  <path d="M190,180 Q355,104 520,180" fill="none" stroke="#B85450" stroke-width="2.4"/>
+  <!-- variant of tx2: one long intron -->
+  <path d="M210,180 Q360,104 510,180" fill="none" stroke="#B85450" stroke-width="2.4"/>
 
   <!-- source / sink rings -->
   <g fill="none" stroke="#2D3748" stroke-width="1.3" stroke-dasharray="3 2">
-    <circle cx="190" cy="180" r="13"/><circle cx="520" cy="180" r="13"/>
+    <circle cx="210" cy="180" r="13"/><circle cx="510" cy="180" r="13"/>
   </g>
 
   <!-- nodes -->
   <g fill="#4A5568">
-    <path d="M70,172 l8,8 l-8,8 l-8,-8 z"/>   <!-- TSS diamond -->
-    <path d="M640,172 l8,8 l-8,8 l-8,-8 z"/>  <!-- PAS diamond -->
+    <path d="M40,172 l8,8 l-8,8 l-8,-8 z"/>
+    <path d="M680,172 l8,8 l-8,8 l-8,-8 z"/>
   </g>
   <g fill="#fff" stroke="#2D3748" stroke-width="1.5">
-    <circle cx="190" cy="180" r="6"/><circle cx="300" cy="180" r="6"/>
-    <circle cx="410" cy="180" r="6"/><circle cx="520" cy="180" r="6"/>
+    <circle cx="110" cy="180" r="6"/><circle cx="210" cy="180" r="6"/><circle cx="310" cy="180" r="6"/>
+    <circle cx="410" cy="180" r="6"/><circle cx="510" cy="180" r="6"/><circle cx="610" cy="180" r="6"/>
   </g>
 
-  <!-- node labels -->
-  <g font-size="11" fill="#2D3748" text-anchor="middle">
-    <text x="70" y="208">TSS</text><text x="190" y="208">site</text><text x="300" y="208">site</text>
-    <text x="410" y="208">site</text><text x="520" y="208">site</text><text x="640" y="208">PAS</text>
+  <!-- node labels: site id, kind, position -->
+  <g font-size="11" fill="#2D3748" text-anchor="middle" font-weight="700">
+    <text x="40" y="208">0</text><text x="110" y="208">1</text><text x="210" y="208">2</text><text x="310" y="208">3</text>
+    <text x="410" y="208">4</text><text x="510" y="208">5</text><text x="610" y="208">6</text><text x="680" y="208">7</text>
+  </g>
+  <g font-size="10" fill="#4A5568" text-anchor="middle">
+    <text x="40" y="221">R</text><text x="110" y="221">start</text><text x="210" y="221">end</text><text x="310" y="221">start</text>
+    <text x="410" y="221">end</text><text x="510" y="221">start</text><text x="610" y="221">end</text><text x="680" y="221">L</text>
   </g>
   <g font-size="10" fill="#9CA3AF" text-anchor="middle">
-    <text x="70" y="222">100</text><text x="190" y="222">200</text><text x="300" y="222">300</text>
-    <text x="410" y="222">400</text><text x="520" y="222">500</text><text x="640" y="222">600</text>
+    <text x="110" y="234">100</text><text x="210" y="234">200</text><text x="310" y="234">300</text>
+    <text x="410" y="234">400</text><text x="510" y="234">500</text><text x="610" y="234">600</text>
   </g>
-  <text x="190" y="156" font-size="10" fill="#2D3748" text-anchor="middle" font-weight="700">source</text>
-  <text x="520" y="156" font-size="10" fill="#2D3748" text-anchor="middle" font-weight="700">sink</text>
+  <text x="210" y="156" font-size="10" fill="#2D3748" text-anchor="middle" font-weight="700">source</text>
+  <text x="510" y="156" font-size="10" fill="#2D3748" text-anchor="middle" font-weight="700">sink</text>
 
   <!-- legend -->
   <g font-size="11">
-    <line x1="40" y1="252" x2="64" y2="252" stroke="#2E7D32" stroke-width="2.4"/>
-    <text x="70" y="256" fill="#4A5568">path 1 &#8212; tx1 (E1&#183;E2&#183;E3)</text>
-    <line x1="240" y1="252" x2="264" y2="252" stroke="#B85450" stroke-width="2.4"/>
-    <text x="270" y="256" fill="#4A5568">path 2 &#8212; tx2 (skip E2)</text>
-    <text x="430" y="256" fill="#4A5568">bubble = source&#8594;sink with &#8805;2 paths</text>
+    <line x1="40" y1="262" x2="64" y2="262" stroke="#2E7D32" stroke-width="2.4"/>
+    <text x="70" y="266" fill="#4A5568">tx1: sites 3, 4 &#8212; code 1-2^</text>
+    <line x1="250" y1="262" x2="274" y2="262" stroke="#B85450" stroke-width="2.4"/>
+    <text x="280" y="266" fill="#4A5568">tx2: no site &#8212; code 0</text>
+    <text x="440" y="266" fill="#4A5568">bubble 2 &#8594; 5, AS code 0,1-2^ = SE</text>
   </g>
-  <text x="40" y="282" font-size="10.5" fill="#8A6100">Bubble typing is a coarse geometric label; for standardized, quantitative event calls use <tspan font-family="ui-monospace, monospace">detect_events</tspan>.</text>
+  <text x="40" y="288" font-size="10.5" fill="#8A6100">For event calls to quantify (&#968;, SUPPA2's ids) use <tspan font-family="ui-monospace, monospace">detect_events</tspan>.</text>
 </svg>

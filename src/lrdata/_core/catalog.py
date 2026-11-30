@@ -170,38 +170,27 @@ class TranscriptCatalog:
         )
         return self.events
 
-    def build_splice_graph(
-        self,
-        gene_id: str,
-        *,
-        include_termini: bool = True,
-        max_paths_per_bubble: int = 8,
-    ):
-        """Build a per-gene splice graph and detect its alternative-splicing bubbles.
+    def build_splice_graph(self, gene_id: str, *, include_termini: bool = True):
+        """Build one gene's splicing graph and find its alternative-splicing bubbles.
 
-        Use this for **structural understanding and visualization** of a
-        single gene: how its isoforms branch and merge, where the alternative
-        regions ("bubbles") are, and which transcripts take which path. It
-        returns a :class:`~lrdata._core.splice_graph.SpliceGraph` — a
-        ``networkx`` graph plus typed bubbles — meant to be traversed or
-        plotted one gene at a time, not aggregated genome-wide.
+        Use this for the **structure** of a single gene: how its isoforms
+        branch and merge, where the alternative regions ("bubbles") are, and
+        which transcripts take which variant. It returns a
+        :class:`~lrdata._core.splice_graph.SpliceGraph` of plain tables
+        (``sites``, ``edges``, ``tx_paths``, ``bubbles``). Bubbles follow the
+        ASTALAVISTA definition (Sammeth et al. 2008): each carries its AS
+        code, and ``type`` names the seven simple patterns (``SE``, ``A5SS``,
+        ``A3SS``, ``RI``, ``MX``, ``AFE``, ``ALE``) and calls the rest
+        ``COMPLEX``.
 
-        Bubble ``type`` labels are a coarse, geometry-based heuristic. For
-        standardized, quantification-ready event calls (PSI/ΔPSI, genome-wide,
-        SUPPA2-comparable), use :meth:`detect_events` instead.
-
-        Needs the optional ``graph`` extra; raises :class:`ImportError`
-        naming it when networkx is not installed.
+        For event calls to quantify (PSI/ΔPSI, genome-wide, SUPPA2's ids),
+        use :meth:`detect_events` instead.
 
         See :func:`lrdata._core.splice_graph.build_splice_graph`.
         """
         from .splice_graph import build_splice_graph as _impl
 
-        return _impl(
-            self, gene_id,
-            include_termini=include_termini,
-            max_paths_per_bubble=max_paths_per_bubble,
-        )
+        return _impl(self, gene_id, include_termini=include_termini)
 
     def get_exons(self, tx_id: str) -> pd.DataFrame:
         """All exons of a given transcript, ordered by ``exon_number``.

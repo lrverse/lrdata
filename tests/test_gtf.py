@@ -6,6 +6,7 @@ import gzip
 import textwrap
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from lrdata import TranscriptCatalog
@@ -56,6 +57,72 @@ _GFF3 = textwrap.dedent(
     chr1	e	exon	5000	5400	.	+	.	Parent=transcript:ET3
     """
 )
+
+
+# "The Canonical Gene" of the GFF3 specification (The-Sequence-Ontology/Specifications, gff3.md):
+# EDEN.1 = exons 1, 3, 4, 5 of the figure, EDEN.2 = 1, 4, 5, EDEN.3 = a shorter first exon, 3, 4, 5,
+# with two alternative start codons; a TF binding site hangs off the gene.
+_EDEN = "\n".join("\t".join(line.split()) for line in """\
+##gff-version 3.1.26
+##sequence-region ctg123 1 1497228
+ctg123 . gene            1000  9000  .  +  .  ID=gene00001;Name=EDEN
+ctg123 . TF_binding_site 1000  1012  .  +  .  ID=tfbs00001;Parent=gene00001
+ctg123 . mRNA            1050  9000  .  +  .  ID=mRNA00001;Parent=gene00001;Name=EDEN.1
+ctg123 . mRNA            1050  9000  .  +  .  ID=mRNA00002;Parent=gene00001;Name=EDEN.2
+ctg123 . mRNA            1300  9000  .  +  .  ID=mRNA00003;Parent=gene00001;Name=EDEN.3
+ctg123 . exon            1300  1500  .  +  .  ID=exon00001;Parent=mRNA00003
+ctg123 . exon            1050  1500  .  +  .  ID=exon00002;Parent=mRNA00001,mRNA00002
+ctg123 . exon            3000  3902  .  +  .  ID=exon00003;Parent=mRNA00001,mRNA00003
+ctg123 . exon            5000  5500  .  +  .  ID=exon00004;Parent=mRNA00001,mRNA00002,mRNA00003
+ctg123 . exon            7000  9000  .  +  .  ID=exon00005;Parent=mRNA00001,mRNA00002,mRNA00003
+ctg123 . CDS             1201  1500  .  +  0  ID=cds00001;Parent=mRNA00001;Name=edenprotein.1
+ctg123 . CDS             3000  3902  .  +  0  ID=cds00001;Parent=mRNA00001;Name=edenprotein.1
+ctg123 . CDS             5000  5500  .  +  0  ID=cds00001;Parent=mRNA00001;Name=edenprotein.1
+ctg123 . CDS             7000  7600  .  +  0  ID=cds00001;Parent=mRNA00001;Name=edenprotein.1
+ctg123 . CDS             1201  1500  .  +  0  ID=cds00002;Parent=mRNA00002;Name=edenprotein.2
+ctg123 . CDS             5000  5500  .  +  0  ID=cds00002;Parent=mRNA00002;Name=edenprotein.2
+ctg123 . CDS             7000  7600  .  +  0  ID=cds00002;Parent=mRNA00002;Name=edenprotein.2
+ctg123 . CDS             3301  3902  .  +  0  ID=cds00003;Parent=mRNA00003;Name=edenprotein.3
+ctg123 . CDS             5000  5500  .  +  1  ID=cds00003;Parent=mRNA00003;Name=edenprotein.3
+ctg123 . CDS             7000  7600  .  +  1  ID=cds00003;Parent=mRNA00003;Name=edenprotein.3
+ctg123 . CDS             3391  3902  .  +  0  ID=cds00004;Parent=mRNA00003;Name=edenprotein.4
+ctg123 . CDS             5000  5500  .  +  1  ID=cds00004;Parent=mRNA00003;Name=edenprotein.4
+ctg123 . CDS             7000  7600  .  +  1  ID=cds00004;Parent=mRNA00003;Name=edenprotein.4
+""".splitlines()) + "\n"
+
+# FlyBase r5.23 gene FBgn0031208 (attributes trimmed): exon, CDS and UTR rows shared between the two
+# mRNAs, one CDS ID per segment, intron and protein records, and the sequence after the annotation.
+#   -------===============...................=============---------- FBtr0300689
+#   -------===============...................========........===---- FBtr0300690
+_FLYBASE = "\n".join("\t".join(line.split()) for line in """\
+chr2L FlyBase gene 7529 9484 . + . ID=FBgn0031208;Name=CG11023
+chr2L FlyBase mRNA 7529 9484 . + . ID=FBtr0300689;Name=CG11023-RB;Parent=FBgn0031208
+chr2L FlyBase mRNA 7529 9484 . + . ID=FBtr0300690;Name=CG11023-RC;Parent=FBgn0031208
+chr2L FlyBase five_prime_UTR 7529 7679 . + . ID=five_prime_UTR_FBgn0031208:1_737;Parent=FBtr0300689,FBtr0300690
+chr2L FlyBase exon 7529 8116 . + . ID=FBgn0031208:1;Parent=FBtr0300689,FBtr0300690
+chr2L FlyBase CDS 7680 8116 . + 0 ID=CDS_FBgn0031208:1_737;Parent=FBtr0300689,FBtr0300690
+chr2L FlyBase intron 8117 8192 . + . ID=intron_FBgn0031208:1_FBgn0031208:2;Parent=FBtr0300690
+chr2L FlyBase intron 8117 8192 . + . ID=intron_FBgn0031208:1_FBgn0031208:3;Parent=FBtr0300689
+chr2L FlyBase exon 8193 8589 . + . ID=FBgn0031208:2;Parent=FBtr0300690
+chr2L FlyBase exon 8193 9484 . + . ID=FBgn0031208:3;Parent=FBtr0300689
+chr2L FlyBase CDS 8193 8610 . + 2 ID=CDS_FBgn0031208:3_737;Parent=FBtr0300689
+chr2L FlyBase CDS 8193 8589 . + 2 ID=CDS_FBgn0031208:2_737;Parent=FBtr0300690
+chr2L FlyBase exon 8668 9484 . + . ID=FBgn0031208:4;Parent=FBtr0300690
+chr2L FlyBase CDS 8668 9276 . + 0 ID=CDS_FBgn0031208:4_737;Parent=FBtr0300690
+chr2L FlyBase intron 8590 8667 . + . ID=intron_FBgn0031208:2_FBgn0031208:4;Parent=FBtr0300690
+chr2L FlyBase three_prime_UTR 8611 9484 . + . ID=three_prime_UTR_FBgn0031208:3_737;Parent=FBtr0300689
+chr2L FlyBase three_prime_UTR 9277 9484 . + . ID=three_prime_UTR_FBgn0031208:4_737;Parent=FBtr0300690
+chr2L FlyBase protein 7680 9273 . + . ID=FBpp0289914;Derives_from=FBtr0300690
+chr2L DGRC_1 pcr_product 8272 8589 . + . ID=INC121G01_pcr_product
+>chr2L
+CGACAATGCACGACAGAGGAAGCAGAACAGATATTTAGATTGCCTCTCATTTTCTCTCCCATATTATAGGGAGAAATATG
+""".splitlines()) + "\n"
+
+
+def _exons(tables):
+    """``{tx_id: [(start, end), ...]}`` in ``exon_number`` order."""
+    ordered = tables["exons"].sort_values(["tx_id", "exon_number"])
+    return {tx: list(zip(g["start"], g["end"])) for tx, g in ordered.groupby("tx_id")}
 
 
 def _incidence(tables):
@@ -114,6 +181,31 @@ class TestGTF:
         ]
 
 
+    def test_transcripts_are_built_from_exons_when_the_file_has_no_transcript_rows(self, gtf_file):
+        # GTF 2.2 defines no ``transcript`` (or ``gene``) feature.
+        exon_rows = "".join(line for line in _GTF.splitlines(keepends=True) if "\texon\t" in line)
+        full, bare = parse_gtf(gtf_file(_GTF)), parse_gtf(gtf_file(exon_rows, "gtf22.gtf"))
+        pd.testing.assert_frame_equal(bare["transcripts"], full["transcripts"])
+        pd.testing.assert_frame_equal(bare["exons"], full["exons"])
+        assert _incidence(bare) == _incidence(full)
+        assert bare["genes"].loc["gene1", ["start", "end", "strand"]].tolist() == [100, 800, "+"]
+
+    def test_transcript_row_without_exons_is_no_transcript(self, gtf_file):
+        path = gtf_file(_GTF + 'chr1\ttest\ttranscript\t100\t800\t.\t+\t.\tgene_id "gene1"; transcript_id "tx9";\n')
+        with pytest.warns(UserWarning, match=r"1 record\(s\) .* are not transcripts: \{'transcript': 1\}"):
+            t = parse_gtf(path)
+        assert list(t["transcripts"].index) == ["tx1", "tx2"]
+
+    @pytest.mark.parametrize("strand, numbers", [("+", [1, 2, 3]), ("-", [3, 2, 1])])
+    def test_exon_number_is_the_rank_along_transcription(self, gtf_file, strand, numbers):
+        # The attribute is not read: tools disagree on whether it counts along the genome or the transcript.
+        rows = "".join(
+            f'chr1\tt\texon\t{s}\t{s + 50}\t.\t{strand}\t.\tgene_id "g"; transcript_id "t"; exon_number "{n}";\n'
+            for s, n in [(100, 7), (300, 8), (500, 9)]
+        )
+        assert parse_gtf(gtf_file(rows))["exons"]["exon_number"].tolist() == numbers
+
+
 class TestGFF3:
     def test_levels_are_recognised_structurally(self, gtf_file):
         t = parse_gtf(gtf_file(_GFF3, "ens.gff3"))
@@ -134,6 +226,99 @@ class TestGFF3:
         with pytest.warns(UserWarning, match="dropped 1"):
             t = parse_gtf(path)
         assert "GHOST" not in set(t["exons"]["tx_id"])
+
+
+    def test_parentless_child_rows_warn_and_drop(self, gtf_file):
+        # WormBase lists superseded CDS rows without a Parent.
+        path = gtf_file(_GFF3 + "chr1\thistory\tCDS\t9000\t9100\t.\t+\t0\tID=CDS:old\n", "history.gff3")
+        with pytest.warns(UserWarning, match="dropped 1"):
+            t = parse_gtf(path)
+        assert set(t["cds"]["tx_id"]) == {"ET1"}
+
+    def test_canonical_gene_of_the_specification(self, gtf_file):
+        with pytest.warns(UserWarning) as caught:
+            t = parse_gtf(gtf_file(_EDEN, "eden.gff3"))
+        messages = sorted(str(w.message).split(" (")[0] for w in caught)
+        assert messages == [
+            "parse_gtf: 1 record(s) under a gene have no exon rows and are not transcripts: {'TF_binding_site': 1}",
+            "parse_gtf: 1 transcript(s) have overlapping CDS rows, e.g. ['mRNA00003'] — several CDSs of one "
+            "transcript, or a ribosomal frameshift; the rows are kept as given",
+        ]
+        assert _exons(t) == {
+            "mRNA00001": [(1050, 1500), (3000, 3902), (5000, 5500), (7000, 9000)],
+            "mRNA00002": [(1050, 1500), (5000, 5500), (7000, 9000)],
+            "mRNA00003": [(1300, 1500), (3000, 3902), (5000, 5500), (7000, 9000)],
+        }
+        assert t["transcripts"]["gene_id"].unique().tolist() == ["gene00001"]
+        assert t["transcripts"].loc["mRNA00002", ["start", "end", "name"]].tolist() == [1050, 9000, "EDEN.2"]
+        assert t["cds"].groupby("tx_id").size().to_dict() == {"mRNA00001": 4, "mRNA00002": 3, "mRNA00003": 6}
+        assert _incidence(t)["mRNA00002"] == {"ctg123:1501-4999:+", "ctg123:5501-6999:+"}
+
+    def test_flybase_gene_with_shared_rows_and_trailing_sequence(self, gtf_file, recwarn):
+        t = parse_gtf(gtf_file(_FLYBASE, "FBgn0031208.gff"))
+        assert not recwarn.list
+        assert _exons(t) == {
+            "FBtr0300689": [(7529, 8116), (8193, 9484)],
+            "FBtr0300690": [(7529, 8116), (8193, 8589), (8668, 9484)],
+        }
+        cds = t["cds"].groupby("tx_id")[["start", "end"]].apply(lambda g: g.values.tolist()).to_dict()
+        assert cds == {
+            "FBtr0300689": [[7680, 8116], [8193, 8610]],
+            "FBtr0300690": [[7680, 8116], [8193, 8589], [8668, 9276]],
+        }
+        assert sorted(t["utr"][["tx_id", "side", "start", "end"]].values.tolist()) == [
+            ["FBtr0300689", "3p", 8611, 9484], ["FBtr0300689", "5p", 7529, 7679],
+            ["FBtr0300690", "3p", 9277, 9484], ["FBtr0300690", "5p", 7529, 7679],
+        ]
+        assert t["genes"].loc["FBgn0031208", "name"] == "CG11023"
+
+    def test_transcript_belongs_to_the_gene_its_parent_chain_reaches(self, gtf_file):
+        # NCBI: gene → primary_transcript → miRNA, each with its own exon.
+        t = parse_gtf(gtf_file(
+            """\
+            chr1	r	gene	100	200	.	-	.	ID=gene-Mir1;Name=Mir1
+            chr1	r	primary_transcript	100	200	.	-	.	ID=rna-NR_1;Parent=gene-Mir1
+            chr1	r	exon	100	200	.	-	.	ID=exon-NR_1;Parent=rna-NR_1
+            chr1	r	miRNA	120	141	.	-	.	ID=rna-Mir1;Parent=rna-NR_1
+            chr1	r	exon	120	141	.	-	.	ID=exon-Mir1;Parent=rna-Mir1
+            """, "mir.gff3",
+        ))
+        assert t["transcripts"]["gene_id"].to_dict() == {"rna-NR_1": "gene-Mir1", "rna-Mir1": "gene-Mir1"}
+        assert list(t["genes"].index) == ["gene-Mir1"]
+
+    def test_gene_with_exons_of_its_own_is_its_transcript(self, gtf_file):
+        t = parse_gtf(gtf_file(
+            """\
+            chr1	x	gene	100	500	.	-	.	ID=g1;Name=Solo;Note=the "only" gene
+            chr1	x	exon	100	200	.	-	.	Parent=g1
+            chr1	x	exon	400	500	.	-	.	Parent=g1
+            """, "solo.gff3",
+        ))
+        assert t["transcripts"].loc["g1", ["gene_id", "start", "end", "name"]].tolist() == ["g1", 100, 500, "Solo"]
+        assert t["exons"][["start", "exon_number"]].values.tolist() == [[100, 2], [400, 1]]
+
+    def test_top_level_record_with_exons_is_its_own_gene(self, gtf_file):
+        t = parse_gtf(gtf_file(
+            """\
+            chr1	x	tRNA	100	172	.	+	.	ID=trna1;Name=tRNA-Ala
+            chr1	x	exon	100	172	.	+	.	Parent=trna1
+            """, "trna.gff3",
+        ))
+        assert t["transcripts"].loc["trna1", ["gene_id", "name"]].tolist() == ["trna1", "tRNA-Ala"]
+        assert t["genes"].loc["trna1", ["start", "end"]].tolist() == [100, 172]
+
+    def test_record_with_cds_but_no_exons_is_no_transcript(self, gtf_file):
+        path = gtf_file(_GFF3 + (
+            "chr1\te\tmRNA\t6000\t6400\t.\t+\t.\tID=transcript:ET4;Parent=gene:EG3\n"
+            "chr1\te\tCDS\t6000\t6400\t.\t+\t0\tParent=transcript:ET4\n"
+        ), "cds_only.gff3")
+        with pytest.warns(UserWarning) as caught:
+            t = parse_gtf(path)
+        assert sorted(str(w.message).split(": ")[1].split(" (")[0] for w in caught) == [
+            "1 record(s) under a gene have no exon rows and are not transcripts",
+            "dropped 1 exon/CDS/UTR row(s) that belong to no transcript, i.e. to no id that exon rows name",
+        ]
+        assert "ET4" not in t["transcripts"].index
 
 
 class TestGeneExtent:
@@ -242,21 +427,30 @@ class TestMalformed:
         [
             ("chr1\ttest\tgene\t100\n", "expected 9 tab-separated fields, got 4"),
             ('chr1\ttest\texon\tx\t200\t.\t+\t.\ttranscript_id "t";\n', "non-integer coordinate"),
-            (_ROW.format("gene", 'gene_name "A";'), "gene feature missing"),
-            (_ROW.format("transcript", 'gene_id "g";'), "transcript feature missing"),
+            (_ROW.format("gene", 'gene_name "A";'), "gene row without a 'gene_id' or 'ID'"),
+            (_ROW.format("transcript", 'gene_id "g";'), "transcript row without a 'transcript_id' or 'gene_id'"),
             *[
-                (_ROW.format(feature, 'gene_id "g";'), f"{label} feature missing")
-                for feature, label in [
-                    ("exon", "exon"), ("CDS", "CDS"),
-                    ("five_prime_utr", "5'UTR"), ("three_prime_utr", "3'UTR"),
-                ]
+                (_ROW.format(feature, 'gene_id "g";'), f"{feature} row without a 'transcript_id'")
+                for feature in ("exon", "CDS", "five_prime_utr", "three_prime_utr")
             ],
-            (_ROW.format("gene", 'gene_id "g";'), "no transcript rows"),
-            (_ROW.format("gene", 'gene_id "g";') + _ROW.format("transcript", 'gene_id "g"; transcript_id "t";'),
-             "no exon rows"),
+            (_ROW.format("exon", 'transcript_id "t";'), "transcript 't' has no 'gene_id'"),
+            (_ROW.format("gene", 'gene_id "g";'), "no exon rows that belong to a transcript"),
+            ("chr1\te\texon\t100\t200\t.\t+\t.\tParent=t1,t2,t1\n", "exon row names one parent twice"),
+            (
+                "chr1\te\tmRNA\t100\t200\t.\t+\t.\tID=t1;Parent=g1,g2\n"
+                "chr1\te\texon\t100\t200\t.\t+\t.\tParent=t1\n",
+                r"transcript 't1': record 't1' has parents \['g1', 'g2'\]",
+            ),
+            (
+                "chr1\te\tmRNA\t100\t200\t.\t+\t.\tID=t1;Parent=t2\n"
+                "chr1\te\tmRNA\t100\t200\t.\t+\t.\tID=t2;Parent=t1\n"
+                "chr1\te\texon\t100\t200\t.\t+\t.\tParent=t1\n",
+                r"transcript 't1': record 't2' has parents \['t1'\]",
+            ),
         ],
         ids=["field-count", "coordinate", "gene-id", "transcript-id", "exon-parent", "cds-parent",
-             "5utr-parent", "3utr-parent", "no-transcripts", "no-exons"],
+             "5utr-parent", "3utr-parent", "exon-gene-id", "no-exons", "parent-twice", "two-genes",
+             "parent-cycle"],
     )
     def test_malformed_input_raises(self, gtf_file, text, match):
         with pytest.raises(ValueError, match=match):

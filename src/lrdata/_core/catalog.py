@@ -287,7 +287,6 @@ class TranscriptCatalog:
             return pd.DataFrame(columns=list(_UTR_STRUCT_COLS))
 
         cds_min = min(s for s, _ in cds_iv)
-        cds_max = max(e for _, e in cds_iv)
         strand = str(exons["strand"].iloc[0])
         chrom = exons["chrom"].iloc[0] if "chrom" in exons.columns else None
 
@@ -444,8 +443,6 @@ def _subtract_inclusive(
     ``start``/``end`` inclusive). This is the integer-coordinate analogue
     of ``GenomicRanges::setdiff`` used by ggtranscript ``add_utr``.
     """
-    if not a:
-        return []
     b_sorted = sorted((int(s), int(e)) for s, e in b)
     out: list[tuple[int, int]] = []
     for es, ee in sorted((int(s), int(e)) for s, e in a):
@@ -606,8 +603,6 @@ def _warn_if_no_shared_transcripts(
     catalogs: "list[TranscriptCatalog]",
 ) -> None:
     """Warn when inputs share no transcript id (often an id-convention mismatch)."""
-    if len(catalogs) < 2:
-        return
     sets = [set(c.transcripts.index) for c in catalogs]
     total = sum(len(s) for s in sets)
     if total and len(set().union(*sets)) == total:

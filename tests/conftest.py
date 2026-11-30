@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import textwrap
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -196,3 +198,34 @@ def assert_catalogs_equal():
                 pd.testing.assert_frame_equal(x, y)
 
     return _check
+
+
+@pytest.fixture
+def gtf_file(tmp_path):
+    """Write (dedented) GTF / GFF3 text to a file and return its path."""
+    def _write(text, name="test.gtf"):
+        path = tmp_path / name
+        path.write_text(textwrap.dedent(text))
+        return path
+
+    return _write
+
+
+@pytest.fixture
+def gene_catalog(gtf_file):
+    """Catalog of one gene ``G`` built through a GTF from exon lists.
+
+    ``txs`` is ``{tx_id: [(start, end), ...]}`` in 1-based inclusive
+    coordinates; the file carries no gene line, so the gene is built from
+    its transcripts.
+    """
+    def _build(txs, *, strand="+", chrom="chr1"):
+        lines = []
+        for tx, exons in txs.items():
+            attrs = f'gene_id "G"; transcript_id "{tx}";'
+            lo, hi = min(s for s, _ in exons), max(e for _, e in exons)
+            lines.append(f"{chrom}\tt\ttranscript\t{lo}\t{hi}\t.\t{strand}\t.\t{attrs}")
+            lines += [f"{chrom}\tt\texon\t{s}\t{e}\t.\t{strand}\t.\t{attrs}" for s, e in exons]
+        return TranscriptCatalog.from_gtf(gtf_file("\n".join(lines) + "\n"))
+
+    return _build

@@ -35,7 +35,6 @@ if find_spec("networkx") is None:
     )
 
 import networkx as nx
-import pandas as pd
 
 BubbleType = Literal["SE", "A5SS", "A3SS", "MX", "RI", "ALE", "AFE", "COMPLEX"]
 
@@ -248,19 +247,8 @@ def _simple_paths_capped(g, s, t, max_paths):
 
 
 def _paths_to_transcripts(paths, edge_tx) -> list[list[str]]:
-    out: list[list[str]] = []
-    for p in paths:
-        if len(p) < 2:
-            out.append([])
-            continue
-        edges = [(p[i], p[i + 1]) for i in range(len(p) - 1)]
-        tx_sets = [edge_tx.get(e, set()) for e in edges]
-        if not tx_sets:
-            out.append([])
-            continue
-        inter = set.intersection(*tx_sets) if all(tx_sets) else set()
-        out.append(sorted(inter))
-    return out
+    """The transcripts that take every edge of each path."""
+    return [sorted(set.intersection(*(edge_tx[e] for e in zip(p, p[1:])))) for p in paths]
 
 
 def _classify_bubble(

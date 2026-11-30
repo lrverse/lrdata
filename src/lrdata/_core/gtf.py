@@ -32,6 +32,11 @@ _FEAT_CDS: frozenset[str] = frozenset({"CDS"})
 _FEAT_5UTR: frozenset[str] = frozenset({"five_prime_utr", "5UTR", "five_prime_UTR"})
 _FEAT_3UTR: frozenset[str] = frozenset({"three_prime_utr", "3UTR", "three_prime_UTR"})
 
+_JUNCTION_COLS: list[str] = [
+    "chrom", "start", "end", "strand", "motif", "canonical", "novel",
+    "gene_id", "gene_ids_all", "donor_site", "acceptor_site",
+]
+
 
 class _GTFRow(NamedTuple):
     chrom: str
@@ -396,7 +401,8 @@ def _build_junctions(
     A junction is the intron between two adjacent exons of the same
     transcript. Junction IDs use 1-based inclusive intronic coordinates:
     ``chrom:intron_start-intron_end:strand``. Multiple transcripts using
-    the same intronic coordinates collapse to the same junction.
+    the same intronic coordinates collapse to the same junction. With only
+    single-exon transcripts the table is empty but keeps its columns.
     """
     tx_to_gene = dict(transcripts["gene_id"].items())
     junction_rows: dict[str, dict[str, object]] = {}
@@ -413,9 +419,6 @@ def _build_junctions(
     strands = exons_sorted["strand"].to_numpy()
 
     n = len(exons_sorted)
-    if n == 0:
-        return _empty_junctions(transcripts)
-
     run_starts: list[int] = [0]
     for i in range(1, n):
         if tx_id_arr[i] != tx_id_arr[i - 1]:
@@ -429,11 +432,6 @@ def _build_junctions(
             continue
 
         tid = tx_id_arr[i0]
-        if tid not in tx_to_gene:
-            raise ValueError(
-                f"exon references unknown transcript_id {tid!r} "
-                f"(no transcript feature row)."
-            )
         gid = tx_to_gene[tid]
         chrom = chroms[i0]
         strand = strands[i0]
@@ -450,12 +448,10 @@ def _build_junctions(
                 )
             jid = f"{chrom}:{intron_start}-{intron_end}:{strand}"
             if jid not in junction_rows:
-                if strand == "+":
-                    donor, acceptor = intron_start, intron_end
-                elif strand == "-":
-                    donor, acceptor = intron_end, intron_start
-                else:
-                    donor, acceptor = intron_start, intron_end
+                donor, acceptor = (
+                    (intron_end, intron_start) if strand == "-"
+                    else (intron_start, intron_end)
+                )
                 junction_rows[jid] = {
                     "chrom": chrom,
                     "start": int(intron_start),
@@ -475,7 +471,9 @@ def _build_junctions(
                     gene_ids.append(gid)
             tx_to_junctions[tid].append(jid)
 
-    junctions = pd.DataFrame.from_dict(junction_rows, orient="index")
+    junctions = pd.DataFrame.from_dict(
+        junction_rows, orient="index", columns=_JUNCTION_COLS,
+    )
     junctions.index.name = "junction_id"
 
     tx_index = {t: i for i, t in enumerate(transcripts.index)}
@@ -500,31 +498,4 @@ def _build_junctions(
         shape=(len(transcripts), len(junctions)),
         dtype=bool,
     )
-    return junctions, tx2junctions
-
-
-def _empty_junctions(
-    transcripts: pd.DataFrame,
-) -> tuple[pd.DataFrame, sp.csr_matrix]:
-    """Return empty junctions table + zero-column sparse map.
-
-    Used when the catalog contains only single-exon transcripts.
-    """
-    junctions = pd.DataFrame(
-        columns=[
-            "chrom",
-            "start",
-            "end",
-            "strand",
-            "motif",
-            "canonical",
-            "novel",
-            "gene_id",
-            "gene_ids_all",
-            "donor_site",
-            "acceptor_site",
-        ]
-    )
-    junctions.index.name = "junction_id"
-    tx2junctions = sp.csr_matrix((len(transcripts), 0), dtype=bool)
     return junctions, tx2junctions

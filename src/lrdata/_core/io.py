@@ -154,8 +154,7 @@ def write_zarr(
         Forwarded to :func:`anndata.io.write_elem` as
         ``dataset_kwargs``.
     """
-    if isinstance(store, Path):
-        store = str(store)
+    store = os.fspath(store)
     with _allow_nullable_strings():
         f = zarr.open(store, mode="w")
         _write_lrdata(f, ldata, **kwargs)
@@ -179,8 +178,7 @@ def read_zarr(store: str | os.PathLike[str]) -> LongData:
     ValueError
         Root ``encoding-type`` is not ``"lrdata"``.
     """
-    if isinstance(store, Path):
-        store = str(store)
+    store = os.fspath(store)
     f = zarr.open(store, mode="r")
     return _read_lrdata(f, source="read_zarr")
 

@@ -56,6 +56,12 @@ def concat(
     - ``label="sample_name"`` and ``index_unique="-"``: the sample key is
       written to ``obs[label]`` and suffixed to every ``obs_name``.
 
+    As in :func:`mudata.concat`, no ``var`` column survives the default
+    ``merge=None``, and no ``merge`` strategy keeps every feature's
+    annotation once the inputs' feature sets differ;
+    :meth:`LongData.mirror_catalog_columns` restores it from the merged
+    catalog, which covers every input's features.
+
     The sample keys come from the mapping's keys, from ``keys=``, or —
     when neither is given — from the inputs themselves: each input's key is
     its uniform ``obs[label]`` value, or its position when it has no such

@@ -230,6 +230,22 @@ class TestDefaults:
         X = dense.mod["gene"].X
         assert np.isnan(X[0, 2]) and np.isnan(X[2, 0]) and X[0, 1] == 1
 
+    def test_var_annotation_is_restored_from_the_merged_catalog(self, minimal_catalog):
+        def sample(prefix, tx_id):
+            obs = pd.DataFrame(index=[f"{prefix}_c{i}" for i in range(2)])
+            X = sp.csr_matrix(np.ones((2, 1)))
+            return LongData({
+                "gene": AnnData(X, obs=obs, var=pd.DataFrame(index=["gene1"])),
+                "transcript": AnnData(X, obs=obs.copy(), var=pd.DataFrame({"gene_id": ["gene1"]}, index=[tx_id])),
+            }, catalog=minimal_catalog)
+
+        merged = concat([sample("A", "tx1"), sample("B", "tx2")])
+        tx = merged.mod["transcript"]
+        assert list(tx.var_names) == ["tx1", "tx2"]
+        assert list(tx.var.columns) == []
+        merged.mirror_catalog_columns("transcript", ["gene_id"])
+        assert tx.var["gene_id"].tolist() == ["gene1", "gene1"]
+
     def test_keys_inferred_from_sample_name(self):
         a = _make("A", bam_path="/A.bam")
         b = _make("B", bam_path="/B.bam")

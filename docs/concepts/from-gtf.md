@@ -38,8 +38,11 @@ adjacency — they are **not** features in the GTF. See
 
 **Fixes up, robustly:**
 
-- a missing `gene` line → the gene's extent is derived from its transcripts
-  (with empty `name` / `biotype`);
+- a missing `gene` line → the gene is built from its transcripts, taking
+  their `gene_name` / `gene_type` (or `gene_biotype`) when present;
+- a gene line narrower than its transcripts (an extended annotation adding
+  isoforms beyond it) → the gene is widened to span them, since a gene's
+  extent is the window read walks fetch;
 - a missing `exon_number` → exons are auto-numbered in file order;
 - `novel = transcript_id.startswith("BambuTx")` flags Bambu-discovered
   isoforms; `id_base` is the id up to its first `.` (the version-stripped
@@ -55,8 +58,9 @@ as placeholders (`"unknown"` / `False`) because deciding them needs a genome
 [`detect_events()`](events.md) for those.
 
 **Fails loud:** malformed lines (wrong field count, non-integer coordinates)
-raise with the offending `path:line`; overlapping exons within a transcript
-and missing required ids raise too — a GTF that can't form a valid structure is rejected
+raise with the offending `path:line`; overlapping exons within a transcript,
+a transcript on another chromosome or strand than its gene, and missing
+required ids raise too — a GTF that can't form a valid structure is rejected
 rather than silently mis-parsed. (Out-of-order exon lines are *not* an error:
 exons are sorted by `start` per transcript before junctions are derived.)
 

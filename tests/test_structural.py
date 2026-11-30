@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import textwrap
 
+import numpy as np
 import pytest
 
 from lrdata._core.events import detect_events
@@ -23,6 +24,13 @@ _HAPPY_GTF = textwrap.dedent(
     chr1	test	exon	100	200	.	+	.	gene_id "gene1"; transcript_id "tx2"; exon_number "1";
     chr1	test	exon	700	800	.	+	.	gene_id "gene1"; transcript_id "tx2"; exon_number "2";
     """
+)
+
+# A third isoform of gene1 reaching beyond its gene line on both sides.
+_TX3 = (
+    'chr1\ttest\ttranscript\t50\t900\t.\t+\t.\tgene_id "gene1"; transcript_id "tx3";\n'
+    'chr1\ttest\texon\t50\t200\t.\t+\t.\tgene_id "gene1"; transcript_id "tx3";\n'
+    'chr1\ttest\texon\t700\t900\t.\t+\t.\tgene_id "gene1"; transcript_id "tx3";\n'
 )
 
 # Ensembl-style GFF3: namespaced ids, SO gene/transcript types beyond the
@@ -110,6 +118,53 @@ class TestGTF:
         tx = parse_gtf(gtf)["transcripts"]
         assert tx.loc["tx1.3", "id_base"] == "tx1"
         assert tx.loc["tx2", "id_base"] == "tx2"
+
+    def test_gene_without_record_is_built_from_its_transcripts(self, tmp_path):
+        gtf = tmp_path / "no_gene_line.gtf"
+        lines = [ln for ln in (_HAPPY_GTF + _TX3).splitlines(keepends=True) if "\tgene\t" not in ln]
+        gtf.write_text("".join(lines).replace(
+            'transcript_id "tx1";\n', 'transcript_id "tx1"; gene_name "G1"; gene_type "lncRNA";\n', 1,
+        ))
+        g = parse_gtf(gtf)["genes"].loc["gene1"]
+        assert (g["chrom"], g["start"], g["end"], g["strand"]) == ("chr1", 50, 900, "+")
+        assert (g["name"], g["biotype"]) == ("G1", "lncRNA")
+
+    def test_gene_is_widened_to_span_its_transcripts(self, tmp_path):
+        gtf = tmp_path / "extended.gtf"
+        gtf.write_text(_HAPPY_GTF + _TX3)
+        g = parse_gtf(gtf)["genes"].loc["gene1"]
+        assert (g["start"], g["end"]) == (50, 900)
+
+    def test_gene_record_is_never_narrowed(self, tmp_path):
+        gtf = tmp_path / "wide_gene.gtf"
+        gtf.write_text(
+            _HAPPY_GTF.replace("gene\t100\t800", "gene\t20\t1000")
+            + 'chr2\ttest\tgene\t5\t9\t.\t-\t.\tgene_id "no_transcripts";\n'
+        )
+        genes = parse_gtf(gtf)["genes"]
+        assert genes.loc["gene1", ["start", "end"]].tolist() == [20, 1000]
+        assert genes.loc["no_transcripts", ["start", "end"]].tolist() == [5, 9]
+        assert genes["start"].dtype == genes["end"].dtype == np.int64
+
+    @pytest.mark.parametrize(
+        "gene_line", ["chr1\ttest\tgene\t100\t800\t.\t-", "chr2\ttest\tgene\t100\t800\t.\t+"],
+        ids=["strand", "chromosome"],
+    )
+    def test_transcript_off_its_gene_locus_raises(self, tmp_path, gene_line):
+        gtf = tmp_path / "off_locus.gtf"
+        gtf.write_text(_HAPPY_GTF.replace("chr1\ttest\tgene\t100\t800\t.\t+", gene_line))
+        with pytest.raises(ValueError, match=r"2 transcript\(s\) lie on another chromosome or strand"):
+            parse_gtf(gtf)
+
+    def test_gene_id_shared_by_two_loci_raises(self, tmp_path):
+        # Symbol-keyed annotations reuse a gene_id across loci (PAR, alt contigs) and carry no gene line.
+        gtf = tmp_path / "two_loci.gtf"
+        gtf.write_text("".join(
+            ln.replace("chr1", "chrY") if '"tx2"' in ln else ln
+            for ln in _HAPPY_GTF.splitlines(keepends=True) if "\tgene\t" not in ln
+        ))
+        with pytest.raises(ValueError, match=r"1 transcript\(s\) .* e\.g\. \['tx2'\]"):
+            parse_gtf(gtf)
 
     def test_overlapping_exons_raise(self, tmp_path):
         gtf = tmp_path / "overlap.gtf"

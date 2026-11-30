@@ -144,6 +144,23 @@ def _iter_gtf(path: Path) -> Iterator[_GTFRow]:
             )
 
 
+def _cover_transcripts(genes: pd.DataFrame, transcripts: pd.DataFrame, spans: pd.DataFrame) -> None:
+    """Widen every gene in place to ``spans``, the extent of its transcripts.
+
+    A transcript on another chromosome or strand than its gene raises.
+    """
+    own = genes.loc[transcripts["gene_id"], ["chrom", "strand"]].to_numpy()
+    off = (own != transcripts[["chrom", "strand"]].to_numpy()).any(axis=1)
+    if off.any():
+        raise ValueError(
+            f"{int(off.sum())} transcript(s) lie on another chromosome or strand than "
+            f"their gene, e.g. {list(transcripts.index[off][:3])!r}; a gene_id names one locus"
+        )
+    span = spans.reindex(genes.index)
+    genes["start"] = np.fmin(genes["start"], span["start"]).astype(np.int64)
+    genes["end"] = np.fmax(genes["end"], span["end"]).astype(np.int64)
+
+
 def parse_gtf(path: str | Path) -> dict[str, object]:
     """Parse a GTF/GFF3 into the table set required by :class:`TranscriptCatalog`.
 
@@ -151,6 +168,11 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
     recognised structurally and namespace prefixes stripped. Child rows
     whose parent never resolves to a transcript-level record are dropped
     with a warning.
+
+    Every gene spans its transcripts: an extended annotation can add
+    isoforms beyond a gene record, and a gene's extent is what read walks
+    fetch. A gene with no gene record is built from its transcripts and
+    takes their ``gene_name`` / ``gene_type`` (or ``gene_biotype``).
 
     Parameters
     ----------
@@ -168,8 +190,9 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
     FileNotFoundError
         The path does not exist.
     ValueError
-        The file is malformed, lacks required attributes, or contains
-        pathological exon overlap.
+        The file is malformed, lacks required attributes, contains
+        pathological exon overlap, or places a transcript on another
+        chromosome or strand than its gene.
     """
     path = Path(path)
     if not path.exists():
@@ -181,6 +204,7 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
     cds_rows: list[dict[str, object]] = []
     utr_rows: list[dict[str, object]] = []
     deferred_tx: list[tuple[str, str, dict[str, object]]] = []
+    gene_labels_from_tx: dict[str, dict[str, str]] = {}
 
     exon_counter: dict[str, int] = defaultdict(int)
 
@@ -220,6 +244,10 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
                     f"parent: {row.raw[:120]!r}"
                 )
             tx_rows.setdefault(tid, _tx_fields(row, a, gid, tid))
+            gene_labels_from_tx.setdefault(gid, {
+                "biotype": a.get("gene_biotype") or a.get("gene_type") or "",
+                "name": a.get("gene_name") or "",
+            })
 
         elif row.feature in _FEAT_EXON:
             tid = _resolve_id(a, "transcript_id", "Parent")
@@ -333,21 +361,14 @@ def parse_gtf(path: str | Path) -> dict[str, object]:
     transcripts = pd.DataFrame.from_dict(tx_rows, orient="index")
     transcripts.index.name = "tx_id"
 
-    derived_genes_needed = set(transcripts["gene_id"]) - set(gene_rows)
-    if derived_genes_needed:
-        for gid, grp in transcripts.loc[
-            transcripts["gene_id"].isin(derived_genes_needed)
-        ].groupby("gene_id"):
-            gene_rows[gid] = {
-                "chrom": grp["chrom"].iloc[0],
-                "start": int(grp["start"].min()),
-                "end": int(grp["end"].max()),
-                "strand": grp["strand"].iloc[0],
-                "biotype": "",
-                "name": "",
-            }
+    spans = transcripts.groupby("gene_id").agg(
+        chrom=("chrom", "first"), start=("start", "min"), end=("end", "max"), strand=("strand", "first"),
+    )
+    for gid in spans.index.difference(list(gene_rows)):
+        gene_rows[gid] = {**spans.loc[gid].to_dict(), **gene_labels_from_tx[gid]}
     genes = pd.DataFrame.from_dict(gene_rows, orient="index")
     genes.index.name = "gene_id"
+    _cover_transcripts(genes, transcripts, spans)
 
     exons = pd.DataFrame(exon_rows)
     cds = pd.DataFrame(cds_rows) if cds_rows else None

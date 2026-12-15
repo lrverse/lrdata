@@ -932,12 +932,15 @@ def _make_mapper(
 
 
 def _remap_series(s: pd.Series, fn: Callable[[str], str]) -> pd.Series:
-    """Remap string IDs in a Series, preserving index and name."""
+    """Remap string IDs in a Series, preserving missing values, index, and name."""
     if not len(s):
         return s.copy()
     cache: dict[str, str] = {}
     out = []
     for x in s.to_numpy():
+        if x is None or pd.isna(x):
+            out.append(x)
+            continue
         k = str(x)
         v = cache.get(k)
         if v is None:

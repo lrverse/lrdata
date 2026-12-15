@@ -435,6 +435,14 @@ class TestSubsetAndRename:
         with pytest.raises(ValueError, match="duplicate"):
             cat.rename_ids(tx_map={"tx1": "tx2"})
 
+        # Missing junction gene_id values stay NA instead of becoming "nan".
+        j_na = cat.junctions.copy()
+        j_na.iloc[0, j_na.columns.get_loc("gene_id")] = np.nan
+        cat_na = _rebuild(cat, junctions=j_na)
+        ren_na = cat_na.rename_ids(gene_map={"gene1": "G1_NEW"})
+        assert pd.isna(ren_na.junctions["gene_id"].iloc[0])
+        assert ren_na.junctions["gene_id"].iloc[1] == "G1_NEW"
+
 
 class TestTableLifecycle:
     def test_detect_events_stores_and_overwrites(self, minimal_catalog):

@@ -2,66 +2,38 @@
 
 ![lrdata schema](../_static/img/lrdata_schema.svg)
 
-[`LongData`][lrdata.LongData] is a thin subclass of
-[`mudata.MuData`](https://mudata.readthedocs.io/). The defining idea: in
-long-read single-cell transcriptomics every modality is a **different feature
-view of the *same* cells** — gene-level counts, transcript/isoform counts,
-junction counts, short-read genes, editing sites — so they all share one cell
-axis. lrdata makes that shared axis a hard invariant and gives the structural
-annotation a first-class home.
+[`LongData`][lrdata.LongData] subclasses
+[`mudata.MuData`](https://mudata.readthedocs.io/) for the long-read single-cell
+setting, where every modality — genes, transcripts, junctions, short-read genes,
+editing sites — is a different feature view of the **same cells**.
 
-## One cell axis, many feature views
+## Shared cell-axis invariant
 
-A plain `MuData` is built for multi-omics, where modalities may describe
-*different* cells (e.g. RNA vs ATAC on disjoint barcodes), so it tolerates
-non-matching `obs`. `LongData` is the opposite: it **requires every modality to
-share an identical cell set**.
+Unlike plain `MuData`, which allows disjoint cell barcodes across modalities,
+`LongData` enforces an identical, duplicate-free `obs_names` set across every
+modality. `AlignedModDict` (`.mod`) checks this invariant on all dict mutations
+(`__setitem__`, `__delitem__`, `pop`, `popitem`, `clear`, `update`,
+`setdefault`, `|=`):
 
-That invariant is enforced by `AlignedModDict` (the `.mod` container). When you
-construct from a dict, or assign a modality:
+- mismatched cell sets or duplicate barcodes raise `ValueError` and roll back
+  the mutation atomically;
+- matching cells in a different order are reordered to match existing
+  modalities (or the first modality at construction);
+- global indices (`obs`, `var`, `obsmap`, `varmap`) refresh once, removing
+  stale bookkeeping on modality deletion. If global `varm` or `varp` is
+  non-empty and a mutation adds or replaces a modality, `update_var` raises
+  `ValueError` rather than silently dropping it.
 
-- if its `obs_names` differ from the existing modalities' as a *set*, it
-  **raises** `ValueError`, reporting how many barcodes are missing on each side;
-- if only the *order* differs, it is reordered to match (the first modality
-  when constructing, an existing one when assigning);
-- the global indices are refreshed once.
+In-place edits on a child `AnnData` (e.g. `_inplace_subset_obs`) bypass
+`AlignedModDict`. Call `ldata.update()` to validate and refresh indices, or
+`ldata.align_to(ref)` to repair cell ordering across all modalities and global
+`obs` / `obsm` / `obsp`.
 
-In-place edits bypass assignment (`del ldata.mod[key]`, AnnData's
-`_inplace_subset_obs`). `ldata.update()` refreshes the indices and re-checks
-the invariant, raising if the edit broke it; `align_to` (below) repairs the
-order.
+### Promoting a `MuData`
 
-```python
-import anndata as ad
-import lrdata as ld
-
-gene       = ad.AnnData(...)   # cells × genes
-transcript = ad.AnnData(...)   # same cells × isoforms
-junction   = ad.AnnData(...)   # same cells × junctions
-
-ldata = ld.LongData({"gene": gene, "transcript": transcript, "junction": junction})
-```
-
-!!! note "Why a subclass and not a convention"
-    The shared-cell invariant catches a whole class of barcode-misalignment
-    bugs at assignment time instead of letting them surface as silently wrong
-    cross-modality comparisons later.
-
-### Promoting an existing `MuData`
-
-`LongData(mdata)` takes a `MuData` in place of a modality dict. This path is
-stricter than assignment: the modalities must **already** carry their cells in
-the same order, and promotion raises if they do not. It will not reorder them
-for you.
-
-The difference comes from what promotion carries across. `obs`, `obsm`, `obsp`
-and the `obsmap` index all come over from the source unchanged, and every one
-of them is positional. Reordering a modality on the way in would leave those
-pointing at the rows its cells used to occupy — a silent corruption of exactly
-the bookkeeping the invariant exists to protect. Assignment has no such
-baggage: it rebuilds the global indices afterwards, so it can reorder safely.
-
-Reindex the source first when its modalities disagree:
+`LongData(mdata)` promotes an existing `MuData` strictly: all modalities must
+**already** have cells in identical order, because `obs`, `obsm`, `obsp`, and
+`obsmap` are carried over positionally. Reindex misaligned modalities first:
 
 ```python
 ref = mdata.mod["gene"].obs_names
@@ -71,73 +43,80 @@ for key in mdata.mod:
 ldata = ld.LongData(mdata)
 ```
 
-## Three additions over `MuData`
+## Additions over `MuData`
 
-| | what | where it lives |
+| addition | what it holds | where it lives |
 |---|---|---|
-| **1. Shared cell axis** | identical `obs_names` across modalities | `AlignedModDict` (`.mod`) |
-| **2. Structural catalog** | a [`TranscriptCatalog`](catalog.md) of genes / transcripts / exons / junctions / … | a first-class `.catalog` slot, **outside** `uns` |
-| **3. BAM provenance** | which cell came from which BAM | `obs[sample_col]` + an `uns["bams"]` table |
-
-The catalog sits outside `uns` because it is *structural* annotation, not
-per-cell data — and so it earns a typed accessor and validation of its own.
-
-BAM provenance is a small `uns["bams"]` table (columns `sample_col`,
-`sample_name`, `path`) keyed to cells via `obs[sample_col]`. lrdata only
-**records** this provenance — it never opens a BAM.
+| **Shared cell axis** | identical `obs_names` across modalities | `AlignedModDict` (`.mod`) |
+| **Structural catalog** | [`TranscriptCatalog`](catalog.md) of genes / transcripts / exons / junctions / events | `.catalog` slot (outside `uns`) |
+| **BAM provenance** | cell-to-BAM mapping (`sample_col`, `sample_name`, `path`) | `obs[sample_col]` + `uns["bams"]` |
 
 ```python
-ldata.catalog = ld.TranscriptCatalog.from_gtf("annotation.gtf")
+ldata.catalog = ld.TranscriptCatalog.from_gtf("annotation.gtf.gz")
 ldata.add_bam("/data/sample_A.bam", sample_name="A")
+ldata.update_bam_path("A", "/archive/sample_A.bam")
 ```
+
+`lrdata` only records BAM provenance (`ldata.bams` returns `uns["bams"]` by
+reference) — it never opens a BAM file.
 
 ## Container methods
 
-Beyond the MuData surface, four primitives cover what downstream code
-otherwise re-implements:
-
 ```python
-ldata.require("transcript")     # modality, or ValueError naming what exists
-sub = ldata.subset_obs(mask)    # cells-only subset (mask, positions, or names)
-ldata.align_to("gene")          # repair: reorder every modality to a reference
-ldata.mirror_catalog_columns("transcript", ["sqanti_category"])
+ldata.require("transcript")                              # modality or ValueError listing available ones
+sub = ldata.subset_obs(mask)                             # cells-only copy (mask, positions, or names)
+ldata.align_to("gene")                                   # reorder modalities & global obs/obsm/obsp
+ldata.mirror_catalog_columns("transcript", ["biotype"])  # map scalar catalog columns onto mod.var
+ldata.mirror_catalog_columns("gene_nuclear", ["name"], table="genes")
 ```
 
-`subset_obs` copies modalities and global annotations but carries the
-catalog **by reference** — annotation is unaffected by cell subsetting —
-and keeps the full `uns["bams"]` table, matching view semantics.
-`align_to` works below the assignment invariant (which refuses to act on
-an already-broken container) and re-establishes it on the way out.
+- `subset_obs` copies modalities and global `obs` / `obsm` / `obsp` directly
+  (preserving integer dtypes and sparse pairwise matrices), shares `.catalog`
+  by reference, and keeps `uns["bams"]`.
+- `mirror_catalog_columns` maps `gene` / `gene_sr` → `genes`, `transcript` →
+  `transcripts`, `junction` → `junctions`, `event` → `events` by default
+  (override via `table=`), and rejects tuple-valued sequence columns that
+  `AnnData.var` cannot serialize.
 
-## The lrdata / scLR boundary
+## Concatenation & I/O
 
-lrdata is *only the container*: the data structure, its invariants, IO, and the
-structural derivations of the catalog (junctions, events, splice graphs).
-Analysis — BAM reading, normalization, statistics, plotting — belongs to
-downstream tools such as scLR, which operate on a `LongData` through their own
-functions. To attach an accessor without subclassing, decorate a class with
-`@ld.register_lrdata_namespace("x")` (exposed as `ldata.x`; its `__init__` must
-be `(self, ldata: LongData)`) or `@ld.register_catalog_namespace("x")`
-(`cat.x`; `(self, cat: TranscriptCatalog)`).
+[`lrdata.concat`][lrdata.concat] stacks `LongData` objects along cells
+(defaults: `join="outer"`, `label="sample_name"`, `index_unique="-"`),
+merging catalogs via [`merge_catalogs`][lrdata.merge_catalogs] and combining
+`uns["bams"]`. Modalities sharing feature IDs across distinct modalities (e.g.
+`gene` and `gene_sr`) concatenate directly when `merge=None` and global
+`varm` / `varp` are empty; merging global `var` / `varm` / `varp` requires
+globally unique `var_names`.
 
-A real object looks like this:
+Persist via `write_h5lr` / `read_h5lr` or `write_zarr` / `read_zarr`
+(`read_catalog=False` skips `/catalog`, and `read_catalog(store)` reads only
+`/catalog`). `write_h5mu` raises `TypeError` to prevent silently dropping
+`.catalog`.
+
+## Scope & extensions
+
+`lrdata` stops at the container, invariants, I/O, and structural catalog
+derivations. Analysis, BAM reading, and plotting live in downstream packages.
+Attach accessors without subclassing via `@ld.register_lrdata_namespace("x")`
+(`ldata.x`, `__init__(self, ldata)`) or `@ld.register_catalog_namespace("x")`
+(`cat.x`, `__init__(self, cat)`); `ld.ExtensionNamespace` is re-exported for
+typing.
 
 ```text
 LongData object with n_obs x n_vars = 2500 x 199442
+  obs: 'sample_name'
+  uns: 'bams'
   5 modalities
     gene:        2500 x 22276
     transcript:  2500 x 33097
     junction:    2500 x 110286
     gene_sr:     2500 x 31053
     editing:     2500 x 2730
-  catalog: present
+  catalog: present (55,385 genes, 142,552 transcripts, 285,032 junctions)
+  bams: 1 row
 ```
 
 ## Next
 
-- [The transcript catalog](catalog.md) — the structural annotation.
-- [Coordinate conventions](coordinates.md) — how positions are encoded.
-- Reading & writing is via `read_h5lr` / `write_h5lr` (and the Zarr variants);
-  `lrdata.concat` stacks several `LongData` along cells (union of features,
-  sample keys read from `obs["sample_name"]`), merging their catalogs and
-  `uns["bams"]`.
+- [The transcript catalog](catalog.md) — relational structural annotation.
+- [Coordinate conventions](coordinates.md) — 1-based inclusive rules.

@@ -30,7 +30,7 @@
   <text x="312" y="94" font-size="13" font-weight="700" fill="#2D3748">transcripts</text>
   <text x="312" y="110" font-size="10" fill="#6B7280">index: tx_id</text>
   <text x="312" y="124" font-size="9.5" fill="#8A6100">FK gene_id &#8594; genes</text>
-  <text x="312" y="138" font-size="9" fill="#9CA3AF">length, novel, support_level, &#8230;</text>
+  <text x="312" y="138" font-size="9" fill="#9CA3AF">length, biotype, support_level, &#8230;</text>
 
   <!-- exons -->
   <rect x="556" y="68" width="170" height="42" rx="6" fill="#fff" stroke="#3B6FB6" stroke-width="1.6"/>
@@ -45,7 +45,7 @@
   <!-- utr (derived) -->
   <rect x="556" y="172" width="170" height="42" rx="6" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.6"/>
   <text x="568" y="192" font-size="13" font-weight="700" fill="#8A6100">utr</text>
-  <text x="568" y="206" font-size="9" fill="#8A6100">FK tx_id &#183; derived = exon &#8722; cds</text>
+  <text x="568" y="206" font-size="9" fill="#8A6100">FK tx_id &#183; optional / derived</text>
 
   <!-- tx2junctions (derived bridge) -->
   <rect x="300" y="212" width="172" height="60" rx="6" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.6"/>
@@ -53,10 +53,10 @@
   <text x="312" y="248" font-size="10" fill="#8A6100">sparse bool &#183; n_tx &#215; n_junc</text>
   <text x="312" y="262" font-size="9" fill="#9CA3AF">rows&#8596;transcripts, cols&#8596;junctions</text>
 
-  <!-- junctions -->
-  <rect x="300" y="312" width="172" height="58" rx="6" fill="#fff" stroke="#3B6FB6" stroke-width="1.6"/>
-  <text x="312" y="332" font-size="13" font-weight="700" fill="#2D3748">junctions</text>
-  <text x="312" y="348" font-size="10" fill="#6B7280">index: junction_id (derived)</text>
+  <!-- junctions (derived) -->
+  <rect x="300" y="312" width="172" height="58" rx="6" fill="#FDF0D5" stroke="#E0A100" stroke-width="1.6"/>
+  <text x="312" y="332" font-size="13" font-weight="700" fill="#8A6100">junctions</text>
+  <text x="312" y="348" font-size="10" fill="#8A6100">index: junction_id (derived)</text>
   <text x="312" y="361" font-size="9" fill="#9CA3AF">chrom:start-end:strand</text>
 
   <!-- events -->

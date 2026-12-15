@@ -58,5 +58,5 @@
   <text x="372" y="348" font-size="9.5" fill="#8A6100">derived from exon adjacency &#8212; NOT present in the GTF</text>
   <path d="M510,204 C540,250 520,290 510,310" fill="none" stroke="#E0A100" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#agd)"/>
 
-  <text x="30" y="372" font-size="10.5" fill="#9CA3AF">Ignored: other feature types, and attributes beyond id / name / biotype / support-level. motif &amp; canonical need a genome FASTA.</text>
+  <text x="30" y="372" font-size="10.5" fill="#9CA3AF">Ignored: other features and extra attributes. Attach custom columns via annotate_*; call detect_events() for events.</text>
 </svg>

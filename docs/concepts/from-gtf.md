@@ -2,111 +2,78 @@
 
 ![From a flat GTF to catalog tables](../_static/img/from-gtf.svg)
 
-[`TranscriptCatalog.from_gtf`][lrdata.TranscriptCatalog] turns a flat GTF/GFF
-into the linked tables of [the catalog](catalog.md). A GTF is line-oriented —
-nine tab-separated columns, one *feature* per line — and the gene → transcript →
-exon hierarchy is encoded only **implicitly**, by repeating `gene_id` and
-`transcript_id` in the attributes column. `from_gtf` reshapes that into a
-normalized, indexed, relational form.
+[`TranscriptCatalog.from_gtf`][lrdata.TranscriptCatalog] reshapes a flat
+GTF or GFF3 file (plain or `.gz`) into the linked tables of
+[the catalog](catalog.md).
 
 ```python
-cat = ld.TranscriptCatalog.from_gtf("annotation.gtf.gz")   # .gtf / .gff / .gz
+cat = ld.TranscriptCatalog.from_gtf("annotation.gtf.gz")
 ```
 
-## What it reads
+## Feature mapping
 
-| in the file | → table |
+| input feature | target table |
 |---|---|
-| GTF `gene` row; GFF3 top-level `*gene` record (`gene`, `ncRNA_gene`, `pseudogene`, …) | `genes` |
-| every id that `exon` rows name — `transcript_id` in GTF, `Parent` in GFF3 | `transcripts` |
+| GTF `gene`; GFF3 top-level `*gene` (`gene`, `ncRNA_gene`, `pseudogene`, …) | `genes` |
+| any ID referenced by `exon` rows (`transcript_id` in GTF, `Parent` in GFF3) | `transcripts` |
 | `exon` | `exons` |
 | `CDS` | `cds` |
-| `five_prime_utr` / `three_prime_utr` (also `five_prime_UTR` / `three_prime_UTR`, `5UTR` / `3UTR`) | `utr` |
+| `five_prime_utr` / `three_prime_utr` (`five_prime_UTR` / `three_prime_UTR`, `5UTR` / `3UTR`) | `utr` |
 
-The two formats are told apart row by row from the attribute syntax — GTF
-`key "value"`, GFF3 `key=value` — and gzipped files are read transparently.
+Format is detected per row from attribute syntax (`key "value"` for GTF,
+`key=value` for GFF3). Parsing stops at `##FASTA` or any line starting with `>`.
 
-**A transcript is whatever exon rows point to**, not a list of feature
-names:
+**Transcripts are defined by `exon` ownership**, not by a hardcoded feature-type
+list:
 
-- its fields come from its own record — the GTF `transcript` row, or the GFF3
-  record carrying that `ID`, whatever SO term types it (`mRNA`, `lnc_RNA`,
-  `pseudogenic_transcript`, `V_gene_segment`, …);
-- a GTF transcript with no `transcript` row (GTF 2.2 defines none) is built
-  from its exon rows;
-- a GFF3 exon row may list **several parents** (`Parent=tx1,tx2`), as FlyBase
-  does for shared exons; it counts for each of them, and so do CDS and UTR
-  rows;
-- a GFF3 transcript belongs to the gene its `Parent` chain leads to, so a
-  `miRNA` under a `primary_transcript` gets the gene above both; a gene whose
-  exons hang directly off it is its own transcript;
-- records that no exon row names — `TF_binding_site`, `polyA_site`, an
-  `mRNA` that has only CDS rows — are not transcripts.
+- metadata comes from the matching GTF `transcript` row or GFF3 `ID` record
+  (any SO type: `mRNA`, `lnc_RNA`, `pseudogenic_transcript`, …); GTF transcripts
+  without a `transcript` row are synthesized from their exons;
+- multi-parent GFF3 child rows (`Parent=tx1,tx2`) apply to every listed parent;
+- GFF3 transcripts resolve their gene by walking `Parent` links (a gene whose
+  exons hang directly off it acts as its own transcript);
+- records with no exons (`TF_binding_site`, `polyA_site`, CDS-only `mRNA`) are
+  not added to `transcripts`.
 
-GFF3 namespace prefixes (`gene:` / `transcript:`) are stripped, so ids match
-their GTF spelling, and reading stops where the annotation ends (`##FASTA`,
-or a line starting with `>`).
+Known GFF3 namespace prefixes (`gene:`, `transcript:`, `mRNA:`, `CDS:`,
+`exon:`, `protein:`, `pseudogene:`, `ncRNA:`, `lnc_rna:`, case-insensitive) are
+stripped and percent-encoded attribute values are unescaped, while coordinate
+and FlyBase IDs are left intact.
 
-## What it adds, fixes, and ignores
+## Derived fields, fix-ups, warnings & errors
 
-**Adds (derived):** `junctions` and `tx2junctions` are computed from exon
-adjacency — they are **not** features in the GTF. See
-[Junctions & `tx2junctions`](junctions.md). `exon_number` is the exon's rank
-along transcription (1 = the 5′-most exon, on either strand), derived from
-the coordinates; the attribute of that name is not read, because GFF3 has
-none and GTF writers disagree on whether it counts along the genome or along
-the transcript.
-
-**Fixes up, robustly:**
-
-- a missing `gene` line → the gene is built from its transcripts, taking
-  their `gene_name` / `gene_type` (or `gene_biotype`) when present;
-- a gene line narrower than its transcripts (an extended annotation adding
-  isoforms beyond it) → the gene is widened to span them, since a gene's
-  extent is the window read walks fetch;
-- `novel = transcript_id.startswith("BambuTx")` flags Bambu-discovered
-  isoforms; `id_base` is the id up to its first `.` (the version-stripped
-  Ensembl id); `support_level` is captured when present.
-
-**Warns:**
-
-- exon / CDS / UTR rows that belong to no transcript are dropped, with their
-  number: rows whose parent no exon row names, and GFF3 rows without a
-  `Parent`;
-- records directly under a gene that have no exon rows are counted by
-  feature type, so an `mRNA` left out for want of exons is visible next to
-  the `TF_binding_site`s that were never transcripts;
-- transcripts whose CDS rows overlap are named. That is either several CDSs
-  on one transcript (alternative start codons, as in the GFF3
-  specification's own example) or a ribosomal frameshift (RefSeq writes
-  those as two CDS rows sharing a base); the rows are kept as the file gives
-  them.
-
-**Ignores:** feature types outside the table above, and attributes beyond
-id / name / biotype / support-level. Junction `motif` and `canonical` are left
-as placeholders (`"unknown"` / `False`) because deciding them needs a genome
-**FASTA**, which a GTF cannot provide. Splicing `events` are not parsed — call
-[`detect_events()`](events.md) for those.
-
-**Fails loud:** malformed lines (wrong field count, non-integer coordinates)
-raise with the offending `path:line`; a file without a single exon row that
-belongs to a transcript, overlapping exons within a transcript, a transcript
-on another chromosome or strand than its gene, a GFF3 row listing one parent
-twice, a transcript under several genes, and missing required ids raise too —
-a file that can't form a valid structure is rejected rather than silently
-mis-parsed. (Out-of-order exon lines are *not* an error: exons are sorted by
-`start` per transcript before junctions are derived.)
+- **Derived:** `junctions` and `tx2junctions` from exon adjacency;
+  `exon_number` (1 = 5′-most exon on either strand) from sorted exon
+  coordinates; `transcripts.length` as **spliced exonic length**
+  (`sum(end − start + 1)`).
+- **Fixed up:** missing `gene` rows are synthesized from their transcripts;
+  gene spans narrower than their transcripts are widened to cover them;
+  `transcript_support_level` populates `support_level` when present.
+- **Ignored:** other feature types and attributes outside id / name / biotype /
+  support-level. Sequence-dependent annotations (e.g. splice motifs) attach
+  downstream via `annotate_junctions(...)`; events come from
+  [`detect_events()`](events.md).
+- **Warns:** dropped exon / CDS / UTR rows with no valid parent transcript;
+  exonless direct children of genes (counted by feature type); overlapping CDS
+  rows within a transcript (kept as written, e.g. frameshifts or alternative
+  starts).
+- **Raises `ValueError`:** malformed lines (≠ 9 fields, non-integer or
+  `start < 1` / `start > end` coordinates, with `path:line`); conflicting
+  duplicate gene/transcript loci; zero valid exon rows; overlapping or touching
+  exons within a transcript; children off their parent's chromosome or strand;
+  duplicate GFF3 parent on one row; a transcript under multiple genes; missing
+  required IDs. (Unsorted exon lines are valid and sorted per transcript.)
 
 ## Worked example
 
-A three-exon transcript GTF produces:
+A three-exon transcript yields:
 
 ```text
 --- genes ---        chrom  start  end strand
 G1                    chr1    100  600      +
 
 --- transcripts ---  gene_id chrom  start  end strand  length    name
-tx1                       G1  chr1    100  600      +     501  G1-201
+tx1                       G1  chr1    100  600      +     303  G1-201
 
 --- exons ---        tx_id  exon_number chrom  start  end strand
                        tx1            1  chr1    100  200      +
@@ -114,11 +81,11 @@ tx1                       G1  chr1    100  600      +     501  G1-201
                        tx1            3  chr1    500  600      +
 ```
 
-(`length` is the genomic span `end − start + 1`, not the spliced mRNA length.)
+(`length` is spliced exonic length `101 + 101 + 101 = 303`; genomic span is
+`600 − 100 + 1 = 501`.)
 
 ## Next
 
-- [The transcript catalog](catalog.md) — the object these tables form.
-- [Coordinate conventions](coordinates.md) — GTF is 1-based inclusive, and so
-  are the catalog tables.
-- [Junctions & `tx2junctions`](junctions.md) — what gets derived.
+- [The transcript catalog](catalog.md) — table schema and accessors.
+- [Coordinate conventions](coordinates.md) — 1-based inclusive rules.
+- [Junctions & `tx2junctions`](junctions.md) — derived introns.

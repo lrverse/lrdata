@@ -28,18 +28,54 @@ _TX_LOCUS_COLS: tuple[str, ...] = ("gene_id",) + _LOCUS_COLS
 _VALID_UTR_SIDES: frozenset[str] = frozenset({"5p", "3p"})
 
 
+def _col_token(s: pd.Series) -> tuple[Any, ...] | None:
+    """Immutable identity token for *s*'s backing buffer, or ``None`` if unsupported."""
+    v = s._values
+    if isinstance(v, np.ndarray):
+        a = v
+    elif isinstance(v, pd.arrays.StringArray):
+        a = v._ndarray
+    else:
+        return None
+    return (a.__array_interface__["data"][0], a.shape, a.strides, a.dtype)
+
+
 class _RowIndex:
     """Lazy O(result) row-position index for a single DataFrame key column.
 
-    Invalidated explicitly by the owning table's property setter (and by
-    DataFrame identity or length changes), avoiding reliance on pandas'
-    internal column-view caching (which breaks under Copy-on-Write / pandas 3).
+    Invalidated explicitly by the owning table's property setter and
+    automatically on DataFrame-level writes (``.loc``, ``.iloc``, ``.at``,
+    column assignment, and ``inplace`` methods such as ``sort_values``):
+
+    - Under ``copy_on_write=False`` (legacy pandas 2): pandas caches
+      ``df[col]`` and clears that cache on DataFrame writes, so checking
+      ``s is self._series_ref`` with the buffer token invalidates on
+      DataFrame mutations. Mutating a key column through an extracted
+      ``Series`` or raw ``ndarray`` (deprecated chained assignment) bypasses
+      the DataFrame and is unsupported.
+    - Under ``copy_on_write=True`` (pandas 3 default): pinning the zero-copy
+      Series view ``self._series_ref`` forces pandas CoW to allocate a fresh
+      backing buffer on any DataFrame write to *col* (preventing address
+      reuse), so comparing ``_col_token(s)`` invalidates while keeping reads
+      cached.
     """
 
-    __slots__ = ("_df_ref", "_n", "_order", "_starts", "_slot")
+    __slots__ = (
+        "_df_ref",
+        "_series_ref",
+        "_buf_token",
+        "_cow",
+        "_n",
+        "_order",
+        "_starts",
+        "_slot",
+    )
 
     def __init__(self) -> None:
         self._df_ref: pd.DataFrame | None = None
+        self._series_ref: pd.Series | None = None
+        self._buf_token: tuple[Any, ...] | None = None
+        self._cow: bool = False
         self._n: int = -1
         self._order: np.ndarray = np.empty(0, dtype=np.int32)
         self._starts: np.ndarray = np.zeros(1, dtype=np.int32)
@@ -47,20 +83,38 @@ class _RowIndex:
 
     def invalidate(self) -> None:
         self._df_ref = None
+        self._series_ref = None
+        self._buf_token = None
         self._n = -1
 
     def _ensure(self, df: pd.DataFrame, col: str) -> None:
         n = len(df)
-        if df is self._df_ref and n == self._n:
-            return
         if n == 0:
+            if df is self._df_ref and self._n == 0:
+                return
             self._df_ref = df
+            self._series_ref = None
+            self._buf_token = None
             self._n = 0
             self._order = np.empty(0, dtype=np.int32)
             self._starts = np.zeros(1, dtype=np.int32)
             self._slot = {}
             return
-        codes, uniques = pd.factorize(df[col]._values, sort=False)
+
+        s = df[col]
+        tok = _col_token(s)
+        cow = getattr(pd.options.mode, "copy_on_write", True) is True
+        if (
+            df is self._df_ref
+            and n == self._n
+            and tok is not None
+            and tok == self._buf_token
+            and cow == self._cow
+            and (cow or s is self._series_ref)
+        ):
+            return
+
+        codes, uniques = pd.factorize(s._values, sort=False)
         valid = codes >= 0
         if not valid.all():
             pos_valid = np.flatnonzero(valid).astype(np.int32)
@@ -78,6 +132,9 @@ class _RowIndex:
         starts[0] = 0
         np.cumsum(counts, out=starts[1:])
         self._df_ref = df
+        self._series_ref = s
+        self._buf_token = tok
+        self._cow = cow
         self._n = n
         self._order = order
         self._starts = starts

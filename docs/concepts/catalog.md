@@ -42,9 +42,11 @@ High-redundancy string columns (`chrom`, `strand`, `biotype`, `gene_id`,
 as `pandas.Categorical` **only on disk** (HDF5 / Zarr) and decoded back to
 shared plain-string arrays in memory — preserving compact files and fast I/O
 without pandas `Categorical` `groupby` / assignment pitfalls, while lazy
-per-column row indices keep repeated queries O(result) and invalidate on table
-reassignment (use `rename_ids()` or reassign the table rather than mutating key
-columns in place). Multi-valued columns
+per-column row indices keep repeated queries O(result) and invalidate
+automatically on table reassignment or DataFrame-level writes (`.loc` /
+`.iloc` / `.at`, column assignment, `inplace` methods; legacy chained writes
+via an extracted `Series` or raw `ndarray` are unsupported). Multi-valued
+columns
 (`junctions.gene_ids_all`, `events.*_junctions`, `events.*_transcripts`) store
 immutable `tuple[str, ...]`.
 

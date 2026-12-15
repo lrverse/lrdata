@@ -109,21 +109,97 @@ class TestValidation:
     @pytest.mark.parametrize("cow", [False, True], ids=["cow-off", "cow-on"])
     def test_row_index_caches_and_invalidates_under_cow(self, minimal_catalog, cow):
         with pd.option_context("mode.copy_on_write", cow):
-            assert len(minimal_catalog.get_exons("tx1")) == 3
-            cached_order = minimal_catalog._exon_idx._order
-            assert len(minimal_catalog.get_exons("tx2")) == 2
-            assert minimal_catalog._exon_idx._order is cached_order
+            cat = minimal_catalog.copy()
+            assert len(cat.get_exons("tx1")) == 3
+            cached_order = cat._exon_idx._order
+            assert len(cat.get_exons("tx2")) == 2
+            assert cat._exon_idx._order is cached_order
 
-            # Replacing exons via setter invalidates the cached index.
-            minimal_catalog.exons = minimal_catalog.exons[minimal_catalog.exons["exon_number"] != 2].copy()
-            assert minimal_catalog.get_exons("tx1")["exon_number"].tolist() == [1, 3]
-            rebuilt_order = minimal_catalog._exon_idx._order
-            assert rebuilt_order is not cached_order
+            # Adding an unrelated column keeps the cache hot.
+            cat.exons["extra"] = 1
+            assert len(cat.get_exons("tx1")) == 3
+            assert cat._exon_idx._order is cached_order
 
-            # Re-assigning even the same DataFrame object forces invalidation.
-            minimal_catalog.exons = minimal_catalog.exons
-            assert len(minimal_catalog.get_exons("tx1")) == 2
-            assert minimal_catalog._exon_idx._order is not rebuilt_order
+            # 1) In-place .loc mutation on key column invalidates & returns accurate rows.
+            cat.exons.loc[0, "tx_id"] = "tx2"
+            assert len(cat.get_exons("tx1")) == 2
+            assert len(cat.get_exons("tx2")) == 3
+            assert cat._exon_idx._order is not cached_order
+
+            # 2) In-place sort_values invalidates & never returns another tx's exons.
+            cat2 = minimal_catalog.copy()
+            assert cat2.get_exons("tx1")["tx_id"].unique().tolist() == ["tx1"]
+            cat2.exons.sort_values("start", inplace=True)
+            ex1 = cat2.get_exons("tx1")
+            ex2 = cat2.get_exons("tx2")
+            assert ex1["tx_id"].unique().tolist() == ["tx1"] and len(ex1) == 3
+            assert ex2["tx_id"].unique().tolist() == ["tx2"] and len(ex2) == 2
+
+            # 3) In-place .loc / column replacement on transcripts & exons (harmonize pattern).
+            cat3 = minimal_catalog.copy()
+            assert len(cat3.get_exons("tx1")) == 3
+            assert cat3.transcripts_of_gene("gene1") == ["tx1", "tx2"]
+            cat3.genes.index = pd.Index(["G1"], name="gene_id")
+            cat3.transcripts.index = pd.Index(["T1", "T2"], name="tx_id")
+            cat3.transcripts["gene_id"] = ["G1", "G1"]
+            cat3.exons["tx_id"] = cat3.exons["tx_id"].map({"tx1": "T1", "tx2": "T2"})
+            assert cat3.transcripts_of_gene("G1") == ["T1", "T2"]
+            assert len(cat3.get_exons("T1")) == 3
+            assert len(cat3.get_exons("T2")) == 2
+
+            # 4) In-place .loc on transcripts['gene_id'].
+            cat4 = minimal_catalog.copy()
+            cat4.genes = pd.concat([
+                cat4.genes,
+                pd.DataFrame(
+                    {"chrom": ["chr1"], "start": [100], "end": [900], "strand": ["+"], "biotype": [""], "name": [""]},
+                    index=pd.Index(["gene2"], name="gene_id"),
+                ),
+            ])
+            assert cat4.transcripts_of_gene("gene1") == ["tx1", "tx2"]
+            cat4.transcripts.loc["tx2", "gene_id"] = "gene2"
+            assert cat4.transcripts_of_gene("gene1") == ["tx1"]
+            assert cat4.transcripts_of_gene("gene2") == ["tx2"]
+
+            # 5) Replacing via setter (and re-assigning same object) invalidates cache.
+            cat5 = minimal_catalog.copy()
+            assert len(cat5.get_exons("tx1")) == 3
+            prev = cat5._exon_idx._order
+            cat5.exons = cat5.exons[cat5.exons["exon_number"] != 2].copy()
+            assert cat5.get_exons("tx1")["exon_number"].tolist() == [1, 3]
+            rebuilt = cat5._exon_idx._order
+            assert rebuilt is not prev
+            cat5.exons = cat5.exons
+            assert len(cat5.get_exons("tx1")) == 2
+            assert cat5._exon_idx._order is not rebuilt
+
+            # 6) pandas StringDtype("python") ExtensionArray (_ndarray token branch).
+            cat6 = minimal_catalog.copy()
+            cat6.exons = cat6.exons.assign(tx_id=cat6.exons["tx_id"].astype("string[python]"))
+            assert len(cat6.get_exons("tx1")) == 3
+            s_order = cat6._exon_idx._order
+            assert len(cat6.get_exons("tx2")) == 2
+            assert cat6._exon_idx._order is s_order
+            cat6.exons.loc[0, "tx_id"] = "tx2"
+            assert len(cat6.get_exons("tx1")) == 2 and len(cat6.get_exons("tx2")) == 3
+
+    @pytest.mark.parametrize("cow", [False, True], ids=["cow-off", "cow-on"])
+    def test_row_index_without_buffer_token_rebuilds_and_skips_missing_keys(self, cow):
+        from lrdata._core.catalog import _RowIndex
+
+        with pd.option_context("mode.copy_on_write", cow):
+            df = pd.DataFrame({"k": pd.array([7, None, 5, 7], dtype="Int64")})
+            idx = _RowIndex()
+            assert idx.rows(df, "k", 7).tolist() == [0, 3]
+            assert idx.rows(df, "k", 5).tolist() == [2]
+            assert idx.rows_many(df, "k", [5, 7, 9]).tolist() == [2, 0, 3]
+            df.loc[1, "k"] = 5
+            assert idx.rows(df, "k", 5).tolist() == [1, 2]
+
+            empty = df.iloc[:0]
+            assert idx.rows(empty, "k", 7).size == 0
+            assert idx.rows_many(empty, "k", [5, 7]).size == 0
+            assert idx.rows(df, "k", 7).tolist() == [0, 3]
 
     def test_main_table_and_matrix_setters_validate(self, minimal_catalog):
         cat = minimal_catalog

@@ -32,6 +32,13 @@ class TestInputs:
         with pytest.raises(ValueError, match="empty"):
             concat([])
 
+    def test_single_element_input_returns_copy(self, minimal_catalog):
+        a = _make("A", catalog=minimal_catalog, bam_path="/A.bam")
+        out = concat([a])
+        assert out is not a
+        assert out.catalog is not minimal_catalog
+        assert list(out.obs_names) == [f"A_c{i}-A" for i in range(3)]
+
     def test_mapping_and_keys_both_raise(self):
         with pytest.raises(ValueError, match="not both"):
             concat({"A": _make("A"), "B": _make("B")}, keys=["A", "B"])
@@ -42,18 +49,34 @@ class TestInputs:
         with pytest.raises(ValueError, match=r"modality set \['gene'\].*only in #0: \['transcript'\]"):
             concat([a, b])
 
-    @pytest.mark.filterwarnings("ignore:var_names are not unique", "ignore:Variable names are not unique")
-    @pytest.mark.parametrize(
-        "mods, match",
-        [
-            # gene and gene_sr both carry "g0" -> non-unique global var
-            ({"gene": ["g0", "g1"], "gene_sr": ["g0", "s1"]}, "shares 1 feature id"),
-            ({"gene": ["g0", "g0"], "gene_sr": ["s0", "s1"]}, r"duplicate feature id\(s\) within a modality"),
-        ],
-        ids=["across-modalities", "within-a-modality"],
-    )
-    def test_non_unique_feature_ids_raise(self, mods, match):
-        with pytest.raises(ValueError, match=match):
+    def test_modality_order_is_preserved(self):
+        mods = {"transcript": ["t0"], "gene": ["g0", "g1"]}
+        merged = concat([_make_mods("A", mods), _make_mods("B", mods)])
+        assert list(merged.mod) == ["transcript", "gene"]
+
+    def test_cross_modality_shared_var_names_allowed_with_default_merge(self):
+        # Real paired long-read + short-read datasets share gene IDs across gene & gene_sr.
+        mods = {"gene": ["g0", "g1"], "gene_sr": ["g0", "s1"]}
+        merged = concat([_make_mods("A", mods), _make_mods("B", mods)])
+        assert list(merged.mod) == ["gene", "gene_sr"]
+        assert list(merged["gene"].var_names) == ["g0", "g1"]
+        assert list(merged["gene_sr"].var_names) == ["g0", "s1"]
+        assert merged.n_obs == 6
+
+    def test_cross_modality_shared_var_names_rejected_when_merging_global_var(self):
+        mods = {"gene": ["g0", "g1"], "gene_sr": ["g0", "s1"]}
+        a, b = _make_mods("A", mods), _make_mods("B", mods)
+        with pytest.raises(ValueError, match="shares 1 feature id"):
+            concat([a, b], merge="first")
+        a.varm["emb"] = np.ones((a.n_vars, 2))
+        b.varm["emb"] = np.ones((b.n_vars, 2))
+        with pytest.raises(ValueError, match="shares 1 feature id"):
+            concat([a, b])
+
+    @pytest.mark.filterwarnings("ignore:Variable names are not unique")
+    def test_within_modality_duplicate_feature_ids_raise(self):
+        mods = {"gene": ["g0", "g0"], "gene_sr": ["s0", "s1"]}
+        with pytest.raises(ValueError, match="duplicate feature id.*within modality 'gene'"):
             concat([_make_mods("A", mods), _make_mods("B", mods)])
 
     def test_qualified_namespaces_concatenate(self):
@@ -80,6 +103,12 @@ class TestSampleKeys:
         assert list(merged.bams["sample_name"]) == ["A"]
         merged = concat([_make("A"), _make("B")])
         assert list(merged.obs["sample_name"].astype(str)) == ["0"] * 3 + ["1"] * 3
+
+    def test_all_na_label_column_raises(self):
+        a, b = _make("A"), _make("B")
+        a.obs["sample_name"] = pd.Series([pd.NA] * 3, index=a.obs_names, dtype="string")
+        with pytest.raises(ValueError, match=r"missing \(NA\)"):
+            concat([a, b])
 
     def test_duplicate_inferred_keys_raise(self):
         a = _make("A", bam_path="/X.bam", sample_name="X")
@@ -110,7 +139,7 @@ class TestSampleKeys:
         assert list(merged.obs_names) == list(a.obs_names) + list(b.obs_names)
 
 
-class TestJoin:
+class TestJoinAndAnnotations:
     def test_outer_join_is_the_default(self):
         merged = concat([_make("A", ["g0", "g1"]), _make("B", ["g1", "g2"])])
         assert list(merged["gene"].var_names) == ["g0", "g1", "g2"]
@@ -124,10 +153,58 @@ class TestJoin:
         assert np.isnan(X[3, 0])
         assert X[0, 1] == 1
 
-    def test_obs_columns_are_kept(self):
+    def test_obs_int64_obsm_df_obsm_and_pairwise_obsp(self):
         a, b = _make("A"), _make("B")
         a.obs["batch"], b.obs["batch"] = "A_batch", "B_batch"
-        assert set(concat([a, b]).obs["batch"]) == {"A_batch", "B_batch"}
+        a.obsm["int_emb"] = np.arange(6, dtype=np.int64).reshape(3, 2)
+        b.obsm["int_emb"] = np.arange(10, 16, dtype=np.int64).reshape(3, 2)
+        a.obsm["region_llr"] = pd.DataFrame({"r1": [1.0, 2.0, 3.0]}, index=a.obs_names)
+        b.obsm["region_llr"] = pd.DataFrame({"r1": [4.0, 5.0, 6.0], "r2": [7.0, 8.0, 9.0]}, index=b.obs_names)
+        a.obsp["knn"] = sp.diags([1.0, 2.0, 3.0], format="csr")
+        b.obsp["knn"] = sp.diags([4.0, 5.0, 6.0], format="csr")
+
+        merged = concat([a, b], pairwise=True)
+        assert set(merged.obs["batch"]) == {"A_batch", "B_batch"}
+        assert merged.obsm["int_emb"].dtype == np.int64
+        np.testing.assert_array_equal(merged.obsm["int_emb"][:, 0], [0, 2, 4, 10, 12, 14])
+        assert list(merged.obsm["region_llr"].columns) == ["r1", "r2"]
+        assert merged.obsm["region_llr"]["r2"].iloc[:3].isna().all()
+        assert sp.issparse(merged.obsp["knn"])
+        np.testing.assert_array_equal(merged.obsp["knn"].diagonal(), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+
+    def test_global_var_varm_varp_merge(self):
+        a = _make_mods("A", {"gene": ["g0", "g1"], "transcript": ["t0"]})
+        b = _make_mods("B", {"gene": ["g1", "g2"], "transcript": ["t0", "t1"]})
+        a.var["flag"] = [1, 2, 3]
+        b.var["flag"] = [2, 4, 3, 5]
+        a.varm["emb"] = np.arange(6, dtype=float).reshape(3, 2)
+        b.varm["emb"] = np.arange(10, 18, dtype=float).reshape(4, 2)
+        a.varp["sim"] = sp.eye(3, format="csr")
+        b.varp["sim"] = sp.eye(4, format="csr")
+
+        merged = concat([a, b], merge="first", pairwise=True)
+        assert list(merged.var_names) == ["g0", "g1", "g2", "t0", "t1"]
+        # Matches anndata.concat(merge="first") semantics, reordered to
+        # modality-grouped target_var_names (t0 moves from pos 2 -> pos 3).
+        assert merged.var.loc["g0", "flag"] == 1
+        assert merged.var.loc["t0", "flag"] == 3
+        assert pd.isna(merged.var.loc["g2", "flag"])
+        assert merged.varm["emb"].shape == (5, 2)
+        np.testing.assert_array_equal(merged.varm["emb"][0], [0.0, 1.0])
+        np.testing.assert_array_equal(merged.varm["emb"][3], [4.0, 5.0])
+        assert merged.varp["sim"].shape == (5, 5)
+        assert merged.varp["sim"][3, 3] == 1.0
+
+    def test_inputs_and_views_are_never_mutated(self):
+        a, b = _make("A", bam_path="/A.bam"), _make("B", bam_path="/B.bam")
+        v = a[:2]
+        assert v.is_view
+        assert "gene" in a.obsm and "gene" in a.varm
+        merged = concat([v, b])
+        assert merged.n_obs == 5
+        assert v.is_view
+        assert "gene" in a.obsm and "gene" in a.varm
+        assert a.bams["path"].tolist() == ["/A.bam"]
 
     def test_var_annotation_is_restored_from_the_merged_catalog(self, minimal_catalog):
         def sample(prefix, tx_id):
@@ -165,7 +242,7 @@ class TestCatalog:
         b_cat = minimal_catalog.copy()
         b_cat.transcripts.loc["tx1", "length"] = 999
         merged = concat([_make("A", catalog=minimal_catalog), _make("B", catalog=b_cat)])
-        assert merged.catalog.transcripts.loc["tx1", "length"] == 701
+        assert merged.catalog.transcripts.loc["tx1", "length"] == 303
 
     def test_locus_conflict_raises(self, minimal_catalog):
         b_cat = minimal_catalog.copy()
@@ -213,6 +290,6 @@ class TestBams:
     def test_failed_merge_leaves_the_inputs_bams(self):
         a, b = _make("A", bam_path="/A.bam"), _make("B", bam_path="/B.bam")
         with pytest.raises(ValueError, match="join"):
-            concat([a, b], join="nope")  # raised inside mudata.concat, after the tables were set aside
+            concat([a, b], join="nope")
         assert a.bams["path"].tolist() == ["/A.bam"]
         assert b.bams["path"].tolist() == ["/B.bam"]

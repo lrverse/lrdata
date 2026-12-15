@@ -12,7 +12,7 @@ import pytest
 from lrdata import TranscriptCatalog
 from lrdata._core.gtf import parse_gtf
 
-# gene1: tx1 = three exons, tx2 skips the middle one.
+# gene1: tx1 = three exons (101+101+101=303 nt), tx2 skips the middle one (101+101=202 nt).
 _GTF = textwrap.dedent(
     """\
     chr1	test	gene	100	800	.	+	.	gene_id "gene1"; gene_name "G1";
@@ -58,10 +58,7 @@ _GFF3 = textwrap.dedent(
     """
 )
 
-
-# "The Canonical Gene" of the GFF3 specification (The-Sequence-Ontology/Specifications, gff3.md):
-# EDEN.1 = exons 1, 3, 4, 5 of the figure, EDEN.2 = 1, 4, 5, EDEN.3 = a shorter first exon, 3, 4, 5,
-# with two alternative start codons; a TF binding site hangs off the gene.
+# "The Canonical Gene" of the GFF3 specification (The-Sequence-Ontology/Specifications, gff3.md)
 _EDEN = "\n".join("\t".join(line.split()) for line in """\
 ##gff-version 3.1.26
 ##sequence-region ctg123 1 1497228
@@ -90,10 +87,7 @@ ctg123 . CDS             5000  5500  .  +  1  ID=cds00004;Parent=mRNA00003;Name=
 ctg123 . CDS             7000  7600  .  +  1  ID=cds00004;Parent=mRNA00003;Name=edenprotein.4
 """.splitlines()) + "\n"
 
-# FlyBase r5.23 gene FBgn0031208 (attributes trimmed): exon, CDS and UTR rows shared between the two
-# mRNAs, one CDS ID per segment, intron and protein records, and the sequence after the annotation.
-#   -------===============...................=============---------- FBtr0300689
-#   -------===============...................========........===---- FBtr0300690
+# FlyBase r5.23 gene FBgn0031208
 _FLYBASE = "\n".join("\t".join(line.split()) for line in """\
 chr2L FlyBase gene 7529 9484 . + . ID=FBgn0031208;Name=CG11023
 chr2L FlyBase mRNA 7529 9484 . + . ID=FBtr0300689;Name=CG11023-RB;Parent=FBgn0031208
@@ -122,7 +116,7 @@ CGACAATGCACGACAGAGGAAGCAGAACAGATATTTAGATTGCCTCTCATTTTCTCTCCCATATTATAGGGAGAAATATG
 def _exons(tables):
     """``{tx_id: [(start, end), ...]}`` in ``exon_number`` order."""
     ordered = tables["exons"].sort_values(["tx_id", "exon_number"])
-    return {tx: list(zip(g["start"], g["end"])) for tx, g in ordered.groupby("tx_id")}
+    return {tx: list(zip(g["start"], g["end"])) for tx, g in ordered.groupby("tx_id", observed=True)}
 
 
 def _incidence(tables):
@@ -132,14 +126,17 @@ def _incidence(tables):
 
 
 class TestGTF:
-    def test_tables(self, gtf_file):
+    def test_tables_and_spliced_length(self, gtf_file):
         t = parse_gtf(gtf_file(_GTF))
         assert list(t["genes"].index) == ["gene1"]
         assert t["genes"].loc["gene1", "name"] == "G1"
         tx = t["transcripts"]
         assert list(tx.index) == ["tx1", "tx2"]
-        assert tx.loc["tx1", ["gene_id", "start", "end", "length"]].tolist() == ["gene1", 100, 800, 701]
-        exon_numbers = t["exons"].groupby("tx_id")["exon_number"].apply(list).to_dict()
+        assert tx.loc["tx1", ["gene_id", "start", "end", "length"]].tolist() == ["gene1", 100, 800, 303]
+        assert tx.loc["tx2", "length"] == 202
+        assert "novel" not in tx.columns and "id_base" not in tx.columns
+        assert not ({"motif", "canonical", "novel"} & set(t["junctions"].columns))
+        exon_numbers = t["exons"].groupby("tx_id", observed=True)["exon_number"].apply(list).to_dict()
         assert exon_numbers == {"tx1": [1, 2, 3], "tx2": [1, 2]}
         assert _incidence(t) == {
             "tx1": {"chr1:201-399:+", "chr1:501-699:+"},
@@ -154,11 +151,14 @@ class TestGTF:
             fh.write(_GTF)
         assert list(parse_gtf(path)["transcripts"].index) == ["tx1", "tx2"]
 
-    def test_id_base_drops_the_version_and_bambu_ids_are_novel(self, gtf_file):
-        text = _GTF.replace('"tx1"', '"tx1.3"').replace('"tx2"', '"BambuTx2"')
-        tx = parse_gtf(gtf_file(text))["transcripts"]
-        assert tx.loc["tx1.3", ["id_base", "novel"]].tolist() == ["tx1", False]
-        assert tx.loc["BambuTx2", ["id_base", "novel"]].tolist() == ["BambuTx2", True]
+    def test_unquoted_first_gtf_attribute(self, gtf_file):
+        text = (
+            'chr1\tt\ttranscript\t100\t200\t.\t+\t.\tlevel 1; gene_id "g1"; transcript_id "t1";\n'
+            'chr1\tt\texon\t100\t200\t.\t+\t.\tlevel 1; gene_id "g1"; transcript_id "t1";\n'
+        )
+        t = parse_gtf(gtf_file(text))
+        assert list(t["transcripts"].index) == ["t1"]
+        assert t["transcripts"].loc["t1", "gene_id"] == "g1"
 
     def test_cds_and_sided_utr_rows(self, gtf_file):
         # GENCODE's side-less ``UTR`` rows are left out: the catalog derives
@@ -180,7 +180,6 @@ class TestGTF:
             ["tx1", "5p", 100, 149], ["tx1", "3p", 751, 800],
         ]
 
-
     def test_transcripts_are_built_from_exons_when_the_file_has_no_transcript_rows(self, gtf_file):
         # GTF 2.2 defines no ``transcript`` (or ``gene``) feature.
         exon_rows = "".join(line for line in _GTF.splitlines(keepends=True) if "\texon\t" in line)
@@ -198,7 +197,6 @@ class TestGTF:
 
     @pytest.mark.parametrize("strand, numbers", [("+", [1, 2, 3]), ("-", [3, 2, 1])])
     def test_exon_number_is_the_rank_along_transcription(self, gtf_file, strand, numbers):
-        # The attribute is not read: tools disagree on whether it counts along the genome or the transcript.
         rows = "".join(
             f'chr1\tt\texon\t{s}\t{s + 50}\t.\t{strand}\t.\tgene_id "g"; transcript_id "t"; exon_number "{n}";\n'
             for s, n in [(100, 7), (300, 8), (500, 9)]
@@ -213,8 +211,27 @@ class TestGFF3:
         assert list(t["transcripts"].index) == ["ET1", "ET2", "ET3"]
         assert t["transcripts"].loc["ET2", ["gene_id", "biotype"]].tolist() == ["EG2", "lncRNA"]
         assert t["genes"].loc["EG2", "name"] == "Mhrt"
-        assert t["exons"].groupby("tx_id").size().to_dict() == {"ET1": 2, "ET2": 2, "ET3": 1}
+        assert t["exons"].groupby("tx_id", observed=True).size().to_dict() == {"ET1": 2, "ET2": 2, "ET3": 1}
         assert "chr1:2101-2699:-" in t["junctions"].index
+
+    def test_namespace_prefix_curation_url_unescaping_and_gene_tx_same_id(self, gtf_file):
+        text = textwrap.dedent(
+            """\
+            ##gff-version 3
+            chr1\te\tgene\t100\t500\t.\t+\t.\tID=gene:X;Name=Gene%20One%3B%20A;biotype=protein_coding
+            chr1\te\tmRNA\t100\t500\t.\t+\t.\tID=transcript:X;Parent=gene:X;Name=Tx%2C1
+            chr1\te\texon\t100\t200\t.\t+\t.\tParent=transcript:X
+            chr1\te\texon\t400\t500\t.\t+\t.\tParent=transcript:X
+            chr1\te\tgene\t1000\t1200\t.\t+\t.\tID=chr1:1000-1200:+;Name=LocusID
+            chr1\te\texon\t1000\t1200\t.\t+\t.\tParent=chr1:1000-1200:+
+            """
+        )
+        t = parse_gtf(gtf_file(text, "ns.gff3"))
+        assert list(t["genes"].index) == ["X", "chr1:1000-1200:+"]
+        assert list(t["transcripts"].index) == ["X", "chr1:1000-1200:+"]
+        assert t["genes"].loc["X", "name"] == "Gene One; A"
+        assert t["transcripts"].loc["X", "name"] == "Tx,1"
+        assert t["transcripts"].loc["chr1:1000-1200:+", "name"] == "LocusID"
 
     def test_child_features(self, gtf_file):
         t = parse_gtf(gtf_file(_GFF3, "ens.gff3"))
@@ -227,9 +244,7 @@ class TestGFF3:
             t = parse_gtf(path)
         assert "GHOST" not in set(t["exons"]["tx_id"])
 
-
     def test_parentless_child_rows_warn_and_drop(self, gtf_file):
-        # WormBase lists superseded CDS rows without a Parent.
         path = gtf_file(_GFF3 + "chr1\thistory\tCDS\t9000\t9100\t.\t+\t0\tID=CDS:old\n", "history.gff3")
         with pytest.warns(UserWarning, match="dropped 1"):
             t = parse_gtf(path)
@@ -251,7 +266,7 @@ class TestGFF3:
         }
         assert t["transcripts"]["gene_id"].unique().tolist() == ["gene00001"]
         assert t["transcripts"].loc["mRNA00002", ["start", "end", "name"]].tolist() == [1050, 9000, "EDEN.2"]
-        assert t["cds"].groupby("tx_id").size().to_dict() == {"mRNA00001": 4, "mRNA00002": 3, "mRNA00003": 6}
+        assert t["cds"].groupby("tx_id", observed=True).size().to_dict() == {"mRNA00001": 4, "mRNA00002": 3, "mRNA00003": 6}
         assert _incidence(t)["mRNA00002"] == {"ctg123:1501-4999:+", "ctg123:5501-6999:+"}
 
     def test_flybase_gene_with_shared_rows_and_trailing_sequence(self, gtf_file, recwarn):
@@ -261,7 +276,7 @@ class TestGFF3:
             "FBtr0300689": [(7529, 8116), (8193, 9484)],
             "FBtr0300690": [(7529, 8116), (8193, 8589), (8668, 9484)],
         }
-        cds = t["cds"].groupby("tx_id")[["start", "end"]].apply(lambda g: g.values.tolist()).to_dict()
+        cds = t["cds"].groupby("tx_id", observed=True)[["start", "end"]].apply(lambda g: g.values.tolist()).to_dict()
         assert cds == {
             "FBtr0300689": [[7680, 8116], [8193, 8610]],
             "FBtr0300690": [[7680, 8116], [8193, 8589], [8668, 9276]],
@@ -273,7 +288,6 @@ class TestGFF3:
         assert t["genes"].loc["FBgn0031208", "name"] == "CG11023"
 
     def test_transcript_belongs_to_the_gene_its_parent_chain_reaches(self, gtf_file):
-        # NCBI: gene → primary_transcript → miRNA, each with its own exon.
         t = parse_gtf(gtf_file(
             """\
             chr1	r	gene	100	200	.	-	.	ID=gene-Mir1;Name=Mir1
@@ -289,12 +303,14 @@ class TestGFF3:
     def test_gene_with_exons_of_its_own_is_its_transcript(self, gtf_file):
         t = parse_gtf(gtf_file(
             """\
-            chr1	x	gene	100	500	.	-	.	ID=g1;Name=Solo;Note=the "only" gene
+            chr1	x	gene	100	500	.	-	.	ID=g1;Name=Solo;biotype=snRNA;Note=the "only" gene
             chr1	x	exon	100	200	.	-	.	Parent=g1
             chr1	x	exon	400	500	.	-	.	Parent=g1
             """, "solo.gff3",
         ))
-        assert t["transcripts"].loc["g1", ["gene_id", "start", "end", "name"]].tolist() == ["g1", 100, 500, "Solo"]
+        assert t["transcripts"].loc["g1", ["gene_id", "start", "end", "name", "biotype"]].tolist() == [
+            "g1", 100, 500, "Solo", "snRNA",
+        ]
         assert t["exons"][["start", "exon_number"]].values.tolist() == [[100, 2], [400, 1]]
 
     def test_top_level_record_with_exons_is_its_own_gene(self, gtf_file):
@@ -354,7 +370,6 @@ class TestGeneExtent:
             parse_gtf(path)
 
     def test_gene_id_shared_by_two_loci_raises(self, gtf_file):
-        # Symbol-keyed annotations reuse a gene_id across loci (PAR, alt contigs) and carry no gene line.
         path = gtf_file("".join(
             ln.replace("chr1", "chrY") if '"tx2"' in ln else ln
             for ln in _GTF.splitlines(keepends=True) if "\tgene\t" not in ln
@@ -369,8 +384,14 @@ class TestJunctions:
         j = parse_gtf(gtf_file(_GTF.replace("\t+\t", f"\t{strand}\t")))["junctions"]
         assert j.loc[f"chr1:201-399:{strand}", ["donor_site", "acceptor_site"]].tolist() == [donor, acceptor]
 
+    def test_unstranded_junction_has_na_donor_acceptor(self, gtf_file):
+        j = parse_gtf(gtf_file(_GTF.replace("\t+\t", "\t.\t")))["junctions"]
+        assert j["donor_site"].dtype == pd.Int64Dtype()
+        assert j["acceptor_site"].dtype == pd.Int64Dtype()
+        assert j["donor_site"].isna().all()
+        assert j["acceptor_site"].isna().all()
+
     def test_junction_shared_by_two_genes_lists_both(self, gtf_file):
-        # gB reads through gA: both splice chr1:201-399.
         j = parse_gtf(gtf_file(
             """\
             chr1	t	transcript	100	500	.	+	.	gene_id "gA"; transcript_id "tA";
@@ -382,8 +403,8 @@ class TestJunctions:
             chr1	t	exon	800	900	.	+	.	gene_id "gB"; transcript_id "tB";
             """
         ))["junctions"]
-        assert j.loc["chr1:201-399:+", ["gene_id", "gene_ids_all"]].tolist() == ["gA", ["gA", "gB"]]
-        assert j.loc["chr1:501-799:+", ["gene_id", "gene_ids_all"]].tolist() == ["gB", ["gB"]]
+        assert j.loc["chr1:201-399:+", ["gene_id", "gene_ids_all"]].tolist() == ["gA", ("gA", "gB")]
+        assert j.loc["chr1:501-799:+", ["gene_id", "gene_ids_all"]].tolist() == ["gB", ("gB",)]
 
     def test_single_exon_transcripts_keep_the_junction_schema(self, gtf_file):
         path = gtf_file(
@@ -398,17 +419,18 @@ class TestJunctions:
         assert cat.junctions.empty
         assert cat.junctions.index.name == "junction_id"
         assert list(cat.junctions.columns) == [
-            "chrom", "start", "end", "strand", "motif", "canonical", "novel",
+            "chrom", "start", "end", "strand",
             "gene_id", "gene_ids_all", "donor_site", "acceptor_site",
         ]
         assert cat.tx2junctions.shape == (2, 0)
         assert cat.detect_events().empty
 
-    def test_overlapping_exons_raise(self, gtf_file):
+    @pytest.mark.parametrize("e2_start", [200, 201], ids=["overlapping", "touching"])
+    def test_overlapping_or_touching_exons_raise(self, gtf_file, e2_start):
         path = gtf_file(
             'chr1\ttest\ttranscript\t100\t500\t.\t+\t.\tgene_id "gene1"; transcript_id "tx1";\n'
-            'chr1\ttest\texon\t100\t300\t.\t+\t.\tgene_id "gene1"; transcript_id "tx1";\n'
-            'chr1\ttest\texon\t200\t500\t.\t+\t.\tgene_id "gene1"; transcript_id "tx1";\n'
+            'chr1\ttest\texon\t100\t200\t.\t+\t.\tgene_id "gene1"; transcript_id "tx1";\n'
+            f'chr1\ttest\texon\t{e2_start}\t500\t.\t+\t.\tgene_id "gene1"; transcript_id "tx1";\n'
         )
         with pytest.raises(ValueError, match="overlapping"):
             parse_gtf(path)
@@ -427,6 +449,8 @@ class TestMalformed:
         [
             ("chr1\ttest\tgene\t100\n", "expected 9 tab-separated fields, got 4"),
             ('chr1\ttest\texon\tx\t200\t.\t+\t.\ttranscript_id "t";\n', "non-integer coordinate"),
+            ('chr1\ttest\texon\t0\t200\t.\t+\t.\tgene_id "g"; transcript_id "t";\n', "invalid coordinate span"),
+            ('chr1\ttest\texon\t300\t200\t.\t+\t.\tgene_id "g"; transcript_id "t";\n', "invalid coordinate span"),
             (_ROW.format("gene", 'gene_name "A";'), "gene row without a 'gene_id' or 'ID'"),
             (_ROW.format("transcript", 'gene_id "g";'), "transcript row without a 'transcript_id' or 'gene_id'"),
             *[
@@ -447,10 +471,38 @@ class TestMalformed:
                 "chr1\te\texon\t100\t200\t.\t+\t.\tParent=t1\n",
                 r"transcript 't1': record 't2' has parents \['t1'\]",
             ),
+            (
+                'chr1\tt\tgene\t100\t500\t.\t+\t.\tgene_id "g1";\n'
+                'chr2\tt\tgene\t100\t500\t.\t+\t.\tgene_id "g1";\n'
+                'chr1\tt\texon\t100\t200\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n',
+                "gene 'g1' appears on conflicting loci",
+            ),
+            (
+                'chr1\tt\ttranscript\t100\t500\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n'
+                'chr1\tt\ttranscript\t100\t600\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n'
+                'chr1\tt\texon\t100\t200\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n',
+                "transcript 't1' appears on conflicting loci",
+            ),
+            (
+                'chr1\tt\ttranscript\t100\t500\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n'
+                'chr1\tt\texon\t100\t200\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n'
+                'chr2\tt\texon\t300\t400\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n',
+                r"exon\(s\) of transcript 't1' lie on another chromosome or strand",
+            ),
+            (
+                'chr1\tt\ttranscript\t100\t500\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n'
+                'chr1\tt\texon\t100\t200\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n'
+                'chr1\tt\tCDS\t120\t180\t.\t-\t0\tgene_id "g1"; transcript_id "t1";\n',
+                "CDS row",
+            ),
         ],
-        ids=["field-count", "coordinate", "gene-id", "transcript-id", "exon-parent", "cds-parent",
-             "5utr-parent", "3utr-parent", "exon-gene-id", "no-exons", "parent-twice", "two-genes",
-             "parent-cycle"],
+        ids=[
+            "field-count", "coordinate", "start-lt-1", "start-gt-end",
+            "gene-id", "transcript-id", "exon-parent", "cds-parent",
+            "5utr-parent", "3utr-parent", "exon-gene-id", "no-exons",
+            "parent-twice", "two-genes", "parent-cycle",
+            "dup-gene-conflict", "dup-tx-conflict", "exon-off-chrom", "cds-off-strand",
+        ],
     )
     def test_malformed_input_raises(self, gtf_file, text, match):
         with pytest.raises(ValueError, match=match):

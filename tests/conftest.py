@@ -64,13 +64,13 @@ def minimal_catalog():
         [
             {
                 "gene_id": "gene1", "chrom": "chr1", "start": 100, "end": 800,
-                "strand": "+", "biotype": "", "length": 701, "name": "",
-                "novel": False, "id_base": "tx1", "support_level": "",
+                "strand": "+", "biotype": "", "length": 303, "name": "",
+                "support_level": "",
             },
             {
                 "gene_id": "gene1", "chrom": "chr1", "start": 100, "end": 800,
-                "strand": "+", "biotype": "", "length": 401, "name": "",
-                "novel": False, "id_base": "tx2", "support_level": "",
+                "strand": "+", "biotype": "", "length": 202, "name": "",
+                "support_level": "",
             },
         ],
         index=pd.Index(["tx1", "tx2"], name="tx_id"),
@@ -92,16 +92,13 @@ def minimal_catalog():
     # Junctions: tx1 has [201-399] and [501-699]; tx2 has [201-699]
     j_data = [
         {"chrom": "chr1", "start": 201, "end": 399, "strand": "+",
-         "motif": "unknown", "canonical": False, "novel": False,
-         "gene_id": "gene1", "gene_ids_all": ["gene1"],
+         "gene_id": "gene1", "gene_ids_all": ("gene1",),
          "donor_site": 201, "acceptor_site": 399},
         {"chrom": "chr1", "start": 501, "end": 699, "strand": "+",
-         "motif": "unknown", "canonical": False, "novel": False,
-         "gene_id": "gene1", "gene_ids_all": ["gene1"],
+         "gene_id": "gene1", "gene_ids_all": ("gene1",),
          "donor_site": 501, "acceptor_site": 699},
         {"chrom": "chr1", "start": 201, "end": 699, "strand": "+",
-         "motif": "unknown", "canonical": False, "novel": False,
-         "gene_id": "gene1", "gene_ids_all": ["gene1"],
+         "gene_id": "gene1", "gene_ids_all": ("gene1",),
          "donor_site": 201, "acceptor_site": 699},
     ]
     junctions = pd.DataFrame(
@@ -111,6 +108,8 @@ def minimal_catalog():
             name="junction_id",
         ),
     )
+    junctions["donor_site"] = junctions["donor_site"].astype("Int64")
+    junctions["acceptor_site"] = junctions["acceptor_site"].astype("Int64")
     # tx1 uses j0 + j1; tx2 uses j2.
     tx2junctions = sp.csr_matrix(
         np.array([
@@ -135,19 +134,19 @@ def make_catalog():
     ``junc``  : ``{junction_id: (start, end)}``;
     ``links`` : ``{tx_id: [junction_id, ...]}``.
     """
-    def _build(tx, junc=None, links=None):
+    def _build(tx, junc=None, links=None, *, gene_id="g1", gene_span=(1, 10000)):
         junc = junc or {}
         links = links or {}
         genes = pd.DataFrame(
-            [{"chrom": "chr1", "start": 1, "end": 10000, "strand": "+",
-              "biotype": "", "name": "G1"}],
-            index=pd.Index(["g1"], name="gene_id"),
+            [{"chrom": "chr1", "start": gene_span[0], "end": gene_span[1], "strand": "+",
+              "biotype": "", "name": gene_id.upper()}],
+            index=pd.Index([gene_id], name="gene_id"),
         )
         transcripts = pd.DataFrame(
-            [{"gene_id": "g1", "chrom": "chr1", "start": s, "end": e,
+            [{"gene_id": gene_id, "chrom": "chr1", "start": s, "end": e,
               "strand": "+", "biotype": "", "length": e - s + 1, "name": "",
-              "novel": False, "id_base": t, "support_level": ""}
-             for t, (s, e) in tx.items()],
+              "support_level": ""}
+             for s, e in tx.values()],
             index=pd.Index(list(tx), name="tx_id"),
         )
         exons = pd.DataFrame(
@@ -155,14 +154,30 @@ def make_catalog():
               "start": s, "end": e, "strand": "+"}
              for t, (s, e) in tx.items()]
         )
-        junctions = pd.DataFrame(
-            [{"chrom": "chr1", "start": s, "end": e, "strand": "+",
-              "motif": "", "canonical": False, "novel": False,
-              "gene_id": "g1", "gene_ids_all": ["g1"],
-              "donor_site": s, "acceptor_site": e}
-             for s, e in junc.values()],
-            index=pd.Index(list(junc), name="junction_id"),
-        )
+        if junc:
+            junctions = pd.DataFrame(
+                [{"chrom": "chr1", "start": s, "end": e, "strand": "+",
+                  "gene_id": gene_id, "gene_ids_all": (gene_id,),
+                  "donor_site": s, "acceptor_site": e}
+                 for s, e in junc.values()],
+                index=pd.Index(list(junc), name="junction_id"),
+            )
+            junctions["donor_site"] = junctions["donor_site"].astype("Int64")
+            junctions["acceptor_site"] = junctions["acceptor_site"].astype("Int64")
+        else:
+            junctions = pd.DataFrame(
+                {
+                    "chrom": pd.Series([], dtype="object"),
+                    "start": pd.Series([], dtype="int64"),
+                    "end": pd.Series([], dtype="int64"),
+                    "strand": pd.Series([], dtype="object"),
+                    "gene_id": pd.Series([], dtype="object"),
+                    "gene_ids_all": pd.Series([], dtype="object"),
+                    "donor_site": pd.Series([], dtype="Int64"),
+                    "acceptor_site": pd.Series([], dtype="Int64"),
+                },
+                index=pd.Index([], dtype="object", name="junction_id"),
+            )
         jpos = {j: i for i, j in enumerate(junc)}
         rows, cols = [], []
         for i, t in enumerate(tx):

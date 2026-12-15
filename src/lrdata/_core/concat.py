@@ -1,15 +1,9 @@
-"""Concatenate :class:`LongData` objects.
+"""Concatenate :class:`LongData` objects along the cell axis.
 
-Wraps :func:`mudata.concat` and adds the LongData-specific contracts:
-
-- All inputs must agree on catalog presence. When present, the catalogs are
-  merged by feature-id union (:func:`lrdata.merge_catalogs`) and the result
-  carries the merged catalog; a shared feature id that denotes a different
-  locus is a hard error. Id-convention harmonisation is the caller's job.
-- ``uns["bams"]`` is handled as a protected ``LongData`` slot, independent of
-  generic ``uns_merge`` behavior.
-- The sample keys written to ``obs[label]`` must agree with the keys already
-  on the inputs, because ``uns["bams"]`` resolves cells through that column.
+Built on public :func:`anndata.concat` (per modality + a zero-copy global
+shell) and :meth:`LongData._from_parts`, avoiding ``mudata.concat``'s
+input mutation, ``obsm``/``obsp`` reindexing hazards, alphabetical modality
+reordering, and double ``update()``.
 """
 
 from __future__ import annotations
@@ -18,16 +12,18 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from typing import Any, Literal
 
-import mudata
 import pandas as pd
+from anndata import AnnData
+from anndata import concat as ad_concat
 
 from .catalog import merge_catalogs
 from .longdata import (
     LongData,
+    _assert_modalities_aligned,
+    _build_var_maps,
+    _check_bams_table,
     _combine_bams,
-    _validate_bams,
 )
-from .options import _quiet_mudata
 
 
 def concat(
@@ -44,48 +40,14 @@ def concat(
 ) -> LongData:
     """Concatenate ``LongData`` objects along the cell axis.
 
-    Mirrors :func:`mudata.concat` (see its documentation for ``merge`` /
-    ``uns_merge`` / ``fill_value`` / ``pairwise``) with three defaults
-    changed for a container whose cells are tagged by sample:
+    Uses ``join="outer"``, ``label="sample_name"``, and ``index_unique="-"``
+    by default so per-sample catalogs and modalities unite cleanly and BAM
+    provenance resolves unambiguously through ``obs[label]``.
 
-    - ``join="outer"``: the catalogs are merged by union, so the modalities
-      are too. A feature absent from an input is filled by anndata per
-      matrix — 0 in a sparse matrix, NaN in a dense one. Counts are sparse
-      and ratios (ψ, editing) are dense, so each gets the meaning it should;
-      ``fill_value`` overrides both.
-    - ``label="sample_name"`` and ``index_unique="-"``: the sample key is
-      written to ``obs[label]`` and suffixed to every ``obs_name``.
-
-    As in :func:`mudata.concat`, no ``var`` column survives the default
-    ``merge=None``, and no ``merge`` strategy keeps every feature's
-    annotation once the inputs' feature sets differ;
-    :meth:`LongData.mirror_catalog_columns` restores it from the merged
-    catalog, which covers every input's features.
-
-    The sample keys come from the mapping's keys, from ``keys=``, or —
-    when neither is given — from the inputs themselves: each input's key is
-    its uniform ``obs[label]`` value, or its position when it has no such
-    column, and the inferred keys must be distinct (several containers of
-    one sample stack with ``label=None``). Given keys must agree with any
-    ``obs[label]`` already present. ``uns["bams"]`` is keyed by that column,
-    so a disagreement is an error rather than an overwrite.
-
-    Adds LongData-specific behavior:
-
-    - Catalogs are reconciled by feature-id union (a single shared catalog
-      object is a fast path); the result carries the merged catalog.
-    - ``uns["bams"]`` is merged as a protected slot, independent of
-      ``uns_merge``.
-
-    Raises
-    ------
-    ValueError
-        Empty input; inputs with different modality sets; feature ids
-        shared across modalities within an input (non-unique ``var``);
-        mixed catalog presence; a catalog feature id that denotes a
-        different locus across inputs; conflicting BAM paths for the same
-        ``(sample_col, sample_name)`` key; sample keys that cannot be
-        inferred or disagree with ``obs[label]``.
+    Modalities sharing a feature namespace (e.g. long-read ``gene`` and
+    short-read ``gene_sr``) concatenate directly when ``merge=None`` and
+    global ``varm``/``varp`` are empty; global ``var``/``varm``/``varp``
+    merging requires globally unique ``var_names`` across modalities.
     """
     if isinstance(ldatas, Mapping):
         if keys is not None:
@@ -100,51 +62,113 @@ def concat(
         raise ValueError(
             "lrdata.concat: cannot concatenate an empty collection."
         )
-    _check_concat_compatible(items)
+
+    need_global_var = (merge is not None) or any(
+        any(k not in it.mod for k in it.varm) or len(it.varp) > 0
+        for it in items
+    )
+    _check_concat_compatible(items, require_global_unique_var=need_global_var)
     merged_bams = _combine_bams([item.uns.get("bams") for item in items])
     keys = _resolve_sample_keys(items, label, keys)
-
     result_catalog = _reconcile_catalogs(items)
-    removed_bams: list[tuple[LongData, pd.DataFrame | None]] = []
 
-    try:
-        for item in items:
-            removed_bams.append((item, item.uns.pop("bams", None)))
-        with _quiet_mudata():
-            merged_md = mudata.concat(
-                items,
-                join=join,
-                merge=merge,
-                uns_merge=uns_merge,
-                label=label,
-                keys=keys,
-                index_unique=index_unique,
-                fill_value=fill_value,
-                pairwise=pairwise,
+    mod_order = list(items[0].mod.keys())
+    modalities: dict[str, AnnData] = {
+        m: ad_concat(
+            [it.mod[m] for it in items],
+            axis=0,
+            join=join,
+            merge=merge,
+            uns_merge=uns_merge,
+            label=label,
+            keys=keys,
+            index_unique=index_unique,
+            fill_value=fill_value,
+            pairwise=pairwise,
+        )
+        for m in mod_order
+    }
+
+    shells: list[AnnData] = []
+    for it in items:
+        obs_df = it.obs.copy() if it.is_view else it.obs
+        user_obsm = {k: v for k, v in it.obsm.items() if k not in it.mod}
+        user_obsp = dict(it.obsp)
+        user_uns = {k: v for k, v in it._uns.items() if k != "bams"}
+        if need_global_var:
+            var_df = it.var.copy() if it.is_view else it.var
+            user_varm = {k: v for k, v in it.varm.items() if k not in it.mod}
+            user_varp = dict(it.varp)
+        else:
+            var_df = pd.DataFrame(index=pd.Index([], dtype="object"))
+            user_varm = {}
+            user_varp = {}
+        shells.append(
+            AnnData(
+                obs=obs_df,
+                var=var_df,
+                obsm=user_obsm,
+                varm=user_varm,
+                obsp=user_obsp,
+                varp=user_varp,
+                uns=user_uns,
             )
-    finally:
-        for item, bams in removed_bams:
-            if bams is not None:
-                item.uns["bams"] = bams
+        )
 
-    result = LongData(merged_md, catalog=result_catalog)
-    result.uns.pop("bams", None)
+    merged_shell = ad_concat(
+        shells,
+        axis=0,
+        join=join,
+        merge=merge,
+        uns_merge=uns_merge,
+        label=label,
+        keys=keys,
+        index_unique=index_unique,
+        fill_value=fill_value,
+        pairwise=pairwise,
+    )
+
+    target_var_names, varmap, _ = _build_var_maps(modalities)
+    if need_global_var:
+        pos = merged_shell.var_names.get_indexer(target_var_names)
+        if (pos < 0).any():
+            raise ValueError(
+                "lrdata.concat: merged global var axis is inconsistent with "
+                "concatenated modalities."
+            )
+        merged_shell = merged_shell[:, pos].copy()
+        global_var = merged_shell.var
+        global_varm = dict(merged_shell.varm)
+        global_varp = dict(merged_shell.varp)
+    else:
+        global_var = pd.DataFrame(index=target_var_names)
+        global_varm = {}
+        global_varp = {}
+
+    uns = dict(merged_shell.uns)
+    uns.pop("bams", None)
     if merged_bams is not None:
-        result.bams = merged_bams
+        _check_bams_table(merged_bams, obs_columns=merged_shell.obs.columns)
+        uns["bams"] = merged_bams
 
-    _validate_bams(result)
-    return result
+    return LongData._from_parts(
+        modalities,
+        obs=merged_shell.obs,
+        var=global_var,
+        obsm=dict(merged_shell.obsm),
+        varm=global_varm,
+        obsp=dict(merged_shell.obsp),
+        varp=global_varp,
+        varmap=varmap,
+        uns=uns,
+        catalog=result_catalog,
+    )
 
 
 def _resolve_sample_keys(
-    items: list[LongData], label: str | None, keys: Collection | None
+    items: list[LongData], label: str | None, keys: Collection | None,
 ) -> list[str] | None:
-    """Return one sample key per input, or ``None`` for mudata's integers.
-
-    An input that carries ``obs[label]`` must hold one value on every cell;
-    that value is its key, or must equal the given key. An input without
-    the column takes its position as key. Inferred keys must be distinct.
-    """
+    """Return one sample key per input, or ``None`` for anndata's integer keys."""
     if keys is not None:
         keys = [str(k) for k in keys]
         if len(keys) != len(items):
@@ -154,12 +178,30 @@ def _resolve_sample_keys(
             )
     if label is None:
         return keys
+
     found: list[str | None] = []
     for i, it in enumerate(items):
         if label not in it.obs.columns:
             found.append(None)
             continue
-        values = set(it.obs[label].astype(str))
+        col = it.obs[label]
+        if len(col) == 0:
+            found.append(None)
+            continue
+        if col.isna().any():
+            n_na = int(col.isna().sum())
+            non_na = sorted(set(col.dropna().astype(str)))
+            if non_na:
+                raise ValueError(
+                    f"lrdata.concat: input #{i} has {len(non_na) + 1} distinct "
+                    f"obs[{label!r}] values (including {n_na} missing); every cell "
+                    f"of an input must carry the one sample it comes from."
+                )
+            raise ValueError(
+                f"lrdata.concat: input #{i} has missing (NA) values in "
+                f"obs[{label!r}]; tag every cell or pass label=None."
+            )
+        values = set(col.astype(str))
         if len(values) != 1:
             raise ValueError(
                 f"lrdata.concat: input #{i} has {len(values)} distinct "
@@ -167,6 +209,7 @@ def _resolve_sample_keys(
                 f"of an input must carry the one sample it comes from."
             )
         found.append(values.pop())
+
     if keys is None:
         keys = [str(i) if f is None else f for i, f in enumerate(found)]
         if len(set(keys)) != len(keys):
@@ -185,23 +228,32 @@ def _resolve_sample_keys(
             )
     return keys
 
-def _check_concat_compatible(items: list[LongData]) -> None:
-    """Fail loud on inputs that ``mudata.concat`` would silently mishandle.
 
-    Two structural checks, both turning a silent-wrong / cryptic outcome
-    into an actionable error:
+def _check_concat_compatible(
+    items: list[LongData],
+    *,
+    require_global_unique_var: bool,
+) -> None:
+    """Validate structural preconditions before concatenating."""
+    for i, it in enumerate(items):
+        if not isinstance(it, LongData):
+            raise TypeError(
+                f"lrdata.concat: input #{i} must be LongData, got {type(it).__name__}."
+            )
+        if it.axis != 0:
+            raise ValueError(
+                f"lrdata.concat: input #{i} has axis={it.axis!r}; LongData requires axis=0."
+            )
+        _assert_modalities_aligned(
+            it.mod, global_obs=it.obs_names,
+            context=f"lrdata.concat: input #{i}",
+        )
 
-    - **Modality sets must match.** A modality present in only some inputs
-      is silently dropped by ``mudata.concat``, leaving a result that
-      violates LongData's shared-cell invariant.
-    - **Feature ids must be globally unique within each input.** When two
-      modalities share a namespace (e.g. long-read ``gene`` and short-read
-      ``gene_sr`` both keyed by Ensembl gene ids), the merged ``var`` axis
-      is non-unique and ``mudata.concat`` dies with a cryptic
-      ``InvalidIndexError``. The caller must qualify one modality's
-      ``var_names`` (e.g. prefix) upstream.
-    """
     ref = set(items[0].mod)
+    if not ref:
+        raise ValueError(
+            "lrdata.concat: cannot concatenate containers with no modalities."
+        )
     for i, it in enumerate(items[1:], start=1):
         cur = set(it.mod)
         if cur != ref:
@@ -209,42 +261,37 @@ def _check_concat_compatible(items: list[LongData]) -> None:
                 f"lrdata.concat: input #{i} has modality set {sorted(cur)!r}, "
                 f"differing from input #0 {sorted(ref)!r} (only in #0: "
                 f"{sorted(ref - cur)!r}; only in #{i}: {sorted(cur - ref)!r}). "
-                f"All inputs must share the same modalities — otherwise a "
-                f"modality present in only some inputs is silently dropped and "
-                f"the result violates LongData's shared-cell invariant."
+                f"All inputs must share the same modalities."
             )
+
     for i, it in enumerate(items):
-        if it.var_names.is_unique:
-            continue
-        mods_by_id: dict[str, set] = defaultdict(set)
         for mname, ad in it.mod.items():
-            for v in ad.var_names:
-                mods_by_id[v].add(mname)
-        shared = {v: ms for v, ms in mods_by_id.items() if len(ms) > 1}
-        if shared:
-            v0, ms0 = next(iter(shared.items()))
-            raise ValueError(
-                f"lrdata.concat: input #{i} shares {len(shared)} feature id(s) "
-                f"across modalities (e.g. {v0!r} in {sorted(ms0)!r}). "
-                f"LongData.concat needs globally-unique feature ids across "
-                f"modalities — qualify one modality's var_names (e.g. prefix) "
-                f"before concatenating."
-            )
-        dups = list(it.var_names[it.var_names.duplicated()].unique()[:3])
-        raise ValueError(
-            f"lrdata.concat: input #{i} has duplicate feature id(s) within a "
-            f"modality (e.g. {dups!r}); each modality's var_names must be unique."
-        )
+            if not ad.var_names.is_unique:
+                dups = list(ad.var_names[ad.var_names.duplicated()].unique()[:3])
+                raise ValueError(
+                    f"lrdata.concat: input #{i} has duplicate feature id(s) within "
+                    f"modality {mname!r} (e.g. {dups!r}); each modality's var_names "
+                    f"must be unique."
+                )
+        if require_global_unique_var and not it.var_names.is_unique:
+            mods_by_id: dict[str, set[str]] = defaultdict(set)
+            for mname, ad in it.mod.items():
+                for v in ad.var_names:
+                    mods_by_id[v].add(mname)
+            shared = {v: ms for v, ms in mods_by_id.items() if len(ms) > 1}
+            if shared:
+                v0, ms0 = next(iter(shared.items()))
+                raise ValueError(
+                    f"lrdata.concat: input #{i} shares {len(shared)} feature id(s) "
+                    f"across modalities (e.g. {v0!r} in {sorted(ms0)!r}). "
+                    f"Merging global var/varm/varp requires globally-unique feature "
+                    f"ids across modalities — pass merge=None or qualify one "
+                    f"modality's var_names."
+                )
 
 
 def _reconcile_catalogs(items: list[LongData]):
-    """Reconcile input catalogs into the one carried by the merged result.
-
-    Returns ``None`` when no input has a catalog, a deep copy when all
-    inputs share the same catalog object (fast path), else the feature-id
-    union via :func:`merge_catalogs`. Raises on mixed presence, or on a
-    feature id that denotes a different locus across inputs.
-    """
+    """Reconcile input catalogs into the one carried by the merged result."""
     catalogs = [getattr(item, "_catalog", None) for item in items]
     has_cat = [c is not None for c in catalogs]
     n_with = sum(has_cat)

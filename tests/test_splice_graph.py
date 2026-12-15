@@ -105,10 +105,25 @@ def test_cassette_exon_tables(gene_catalog):
     }]
 
 
-def test_single_isoform_has_no_bubbles(gene_catalog):
+def test_single_isoform_has_typed_empty_bubbles(gene_catalog):
     sg = gene_catalog({"t1": [(100, 200), (400, 500)]}).build_splice_graph("G")
     assert sg.bubbles.empty
     assert list(sg.bubbles.columns) == ["source", "sink", "d", "ascode", "type", "paths", "transcripts"]
+    assert sg.bubbles["source"].dtype == np.int64
+    assert sg.bubbles["sink"].dtype == np.int64
+    assert sg.bubbles["d"].dtype == np.int64
+
+
+def test_ascode_sorts_numerically_past_nine_sites(gene_catalog):
+    # Six mutually exclusive single exons between [100,200] and [2000,2100] produce 12 inner sites (1..12).
+    # Numeric ordering puts "1-2^,3-4^,...,9-10^,11-12^" (NOT ASCII "1-2^,11-12^,3-4^,...").
+    txs = {
+        f"t{i}": [(100, 200), (300 + i * 200, 400 + i * 200), (2000, 2100)]
+        for i in range(6)
+    }
+    sg = gene_catalog(txs).build_splice_graph("G")
+    assert len(sg.bubbles) == 1
+    assert sg.bubbles["ascode"].iloc[0] == "1-2^,3-4^,5-6^,7-8^,9-10^,11-12^"
 
 
 def _random_gene(rng):
@@ -134,7 +149,7 @@ def random_genes():
 
 
 def _bubbles_by_definition(tx_paths):
-    """Every bubble straight from the definition, over all site pairs: ``{(i, j): {variant: transcripts}}``."""
+    """Every bubble straight from the definition, over all site pairs."""
     n = max(map(max, tx_paths))
     found = {}
     for i in range(n):
@@ -219,13 +234,6 @@ def suppa2_event_keys():
 
 
 def test_named_bubbles_are_suppa2_events(suppa2_catalog, suppa2_event_keys):
-    """Every named bubble is an event SUPPA2 ``generateEvents`` reports with the same type and sites.
-
-    A SUPPA2 id holds every site of an SE / RI / MX event; an A5 / AF id
-    lacks the upstream flank and an A3 / AL id the downstream one. The
-    converse does not hold: SUPPA2 lists pairwise events, and a bubble with
-    three variants holds several of them.
-    """
     suppa2_type = {"A5SS": "A5", "A3SS": "A3", "AFE": "AF", "ALE": "AL"}
     without_source, without_sink = {"A5SS", "AFE"}, {"A3SS", "ALE"}
     seen = set()
@@ -263,10 +271,12 @@ def test_genes_without_a_graph_raise(gtf_file):
     "edit, match",
     [
         (lambda exons: exons[exons["tx_id"] != "tx2"], r"transcript\(s\) \['tx2'\] of gene 'gene1' have no exons"),
-        (lambda exons: exons.assign(start=exons["start"].replace(400, 150)), "'tx1' has overlapping exons"),
+        (lambda exons: exons.assign(start=exons["start"].replace(400, 150)), "'tx1' has overlapping or touching exons"),
+        (lambda exons: exons.assign(start=exons["start"].replace(400, 201)), "'tx1' has overlapping or touching exons"),
         (lambda exons: exons.assign(strand=["+", "+", "-", "+", "+"]), "exons off its chromosome or strand"),
         (lambda exons: exons.assign(chrom=["chr1", "chr2", "chr1", "chr1", "chr1"]), "exons off its chromosome"),
     ],
+    ids=["missing-tx-exons", "overlapping", "touching", "off-strand", "off-chrom"],
 )
 def test_inconsistent_exon_tables_raise(minimal_catalog, edit, match):
     minimal_catalog.exons = edit(minimal_catalog.exons)

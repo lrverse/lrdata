@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -32,14 +33,14 @@ class TestEventTypes:
         "event_type, event_id, alt, inclusion, exclusion",
         [
             ("SE", "G;SE:chr1:200-400:500-700:+", (400, 500),
-             ["chr1:201-399:+", "chr1:501-699:+"], ["chr1:201-699:+"]),
-            ("A5SS", "G;A5:chr1:300-400:200-400:+", (201, 300), ["chr1:301-399:+"], ["chr1:201-399:+"]),
-            ("A3SS", "G;A3:chr1:200-300:200-400:+", (300, 399), ["chr1:201-299:+"], ["chr1:201-399:+"]),
-            ("RI", "G;RI:chr1:100:200-400:500:+", (201, 399), [], ["chr1:201-399:+"]),
+             ("chr1:201-399:+", "chr1:501-699:+"), ("chr1:201-699:+",)),
+            ("A5SS", "G;A5:chr1:300-400:200-400:+", (201, 300), ("chr1:301-399:+",), ("chr1:201-399:+",)),
+            ("A3SS", "G;A3:chr1:200-300:200-400:+", (300, 399), ("chr1:201-299:+",), ("chr1:201-399:+",)),
+            ("RI", "G;RI:chr1:100:200-400:500:+", (201, 399), (), ("chr1:201-399:+",)),
             ("MX", "G;MX:chr1:200-300:400-900:200-600:700-900:+", (300, 700),
-             ["chr1:201-299:+", "chr1:401-899:+"], ["chr1:201-599:+", "chr1:701-899:+"]),
-            ("AF", "G;AF:chr1:100:200-500:300:400-500:+", (100, 400), ["chr1:201-499:+"], ["chr1:401-499:+"]),
-            ("AL", "G;AL:chr1:200-500:600:200-800:900:+", (500, 900), ["chr1:201-499:+"], ["chr1:201-799:+"]),
+             ("chr1:201-299:+", "chr1:401-899:+"), ("chr1:201-599:+", "chr1:701-899:+")),
+            ("AF", "G;AF:chr1:100:200-500:300:400-500:+", (100, 400), ("chr1:201-499:+",), ("chr1:401-499:+",)),
+            ("AL", "G;AL:chr1:200-500:600:200-800:900:+", (500, 900), ("chr1:201-499:+",), ("chr1:201-799:+",)),
         ],
     )
     def test_each_layout_is_exactly_its_event(
@@ -64,12 +65,19 @@ class TestEventTypes:
         assert minus["event_type"].tolist() == [minus_type]
         assert minus[["alt_start", "alt_end"]].values.tolist() == plus[["alt_start", "alt_end"]].values.tolist()
 
+    def test_unstranded_gene_skips_directional_types_with_warning(self, gene_catalog):
+        # SE is strand-symmetric -> detected; A5SS is directional -> skipped with warning.
+        with pytest.warns(UserWarning, match="unstranded"):
+            ev_se = gene_catalog(_LAYOUTS["SE"], strand=".").detect_events()
+        assert ev_se["event_type"].tolist() == ["SE"]
+        with pytest.warns(UserWarning, match="unstranded"):
+            ev_a5 = gene_catalog(_LAYOUTS["A5SS"], strand=".").detect_events()
+        assert ev_a5.empty
+
     @pytest.mark.parametrize(
         "txs, types",
         [
-            # the long exon reaches past the spliced pair, so it retains no intron of it
             ({"spliced": [(100, 200), (400, 500)], "long": [(50, 500)]}, []),
-            # overlapping first exons with two donors are an A5SS, not alternative first exons
             ({"t1": [(100, 300), (500, 600)], "t2": [(250, 400), (500, 600)]}, ["A5SS"]),
         ],
         ids=["no-RI-without-exact-span", "no-AF-for-overlapping-exons"],
@@ -83,7 +91,7 @@ class TestOptions:
         with pytest.raises(ValueError, match=r"Unknown event types: \['NOPE'\]"):
             minimal_catalog.detect_events(types=["SE", "NOPE"])
 
-    def test_genes_below_the_transcript_minimum_are_skipped(self, gene_catalog):
+    def test_genes_below_the_transcript_minimum_are_skipped_with_typed_empty(self, gene_catalog):
         ev = gene_catalog(_LAYOUTS["SE"]).detect_events(min_transcripts_per_gene=3)
         assert ev.empty
         assert ev.index.name == "event_id"
@@ -91,6 +99,22 @@ class TestOptions:
             "event_type", "gene_id", "chrom", "alt_start", "alt_end", "strand",
             "inclusion_junctions", "exclusion_junctions",
         ]
+        assert ev["alt_start"].dtype == np.int64
+        assert ev["event_type"].dtype == object
+
+        ev_tx = gene_catalog(_LAYOUTS["SE"]).detect_events(
+            min_transcripts_per_gene=3, include_transcripts=True,
+        )
+        assert list(ev_tx.columns)[-2:] == ["inclusion_transcripts", "exclusion_transcripts"]
+
+    def test_min_transcripts_applied_after_exon_filtering(self, minimal_catalog):
+        # Drop tx2's exons so only 1 transcript has exons; min_transcripts_per_gene=2 skips gene1.
+        exons = minimal_catalog.exons[minimal_catalog.exons["tx_id"] == "tx1"].copy()
+        ev = detect_events(
+            minimal_catalog.transcripts, exons, minimal_catalog.junctions,
+            min_transcripts_per_gene=2,
+        )
+        assert ev.empty
 
     def test_intron_missing_from_the_junctions_raises(self, minimal_catalog):
         with pytest.raises(ValueError, match="chr1:201-699:\\+ of a gene1 transcript is missing"):
@@ -134,7 +158,7 @@ FLANK_SUM_MX = ("ENSMUSG00000005043.13;MX:chr11:119346837-119347688:119347891-11
 @pytest.fixture(scope="module")
 def suppa2_catalog():
     cat = TranscriptCatalog.from_gtf(DATA / "suppa2_vM24_subset.gtf.gz")
-    cat.detect_events()
+    cat.detect_events(include_transcripts=True)
     return cat
 
 
@@ -144,17 +168,7 @@ def suppa2_events():
 
 
 class TestSuppa2Parity:
-    """``detect_events`` against SUPPA2 ``generateEvents`` itself.
-
-    The fixture is 29 GENCODE vM24 mouse genes chosen to carry every event
-    type on both strands; the expected table is SUPPA2's own output on it
-    (``suppa.py generateEvents -f ioe -e SE SS MX RI FL``, strict boundaries,
-    SUPPA2 commit f41febf). On the whole of vM24 the two agree on 78,416 of
-    SUPPA2's 78,417 events. The exception is in this fixture: SUPPA2's MX
-    matching compares the *sum* of the two flanking coordinates
-    (``MXE.coord_match``), so it also pairs two exons whose flanks differ;
-    ``detect_events`` requires the same flanks.
-    """
+    """``detect_events`` against SUPPA2 ``generateEvents`` itself."""
 
     def test_event_ids_match_suppa2(self, suppa2_catalog, suppa2_events):
         assert set(suppa2_events.index) - set(suppa2_catalog.events.index) == {FLANK_SUM_MX}
@@ -165,7 +179,7 @@ class TestSuppa2Parity:
         covered = set(zip(events["event_type"], events["strand"]))
         assert covered == {(t, s) for t in ("SE", "A5SS", "A3SS", "RI", "MX", "AF", "AL") for s in "+-"}
 
-    def test_inclusion_is_suppa2s_first_alternative(self, suppa2_catalog, suppa2_events):
+    def test_inclusion_and_transcripts_match_suppa2(self, suppa2_catalog, suppa2_events):
         tx_row = {t: i for i, t in enumerate(suppa2_catalog.transcripts.index)}
         j_col = {j: i for i, j in enumerate(suppa2_catalog.junctions.index)}
         tx2j = suppa2_catalog.tx2junctions.tocsr()
@@ -174,7 +188,11 @@ class TestSuppa2Parity:
             return all(tx2j[tx_row[tx], j_col[j]] for j in junctions)
 
         for event_id, ev in suppa2_catalog.events.iterrows():
-            alternative = suppa2_events.at[event_id, "alternative_transcripts"].split(",")
-            others = set(suppa2_events.at[event_id, "total_transcripts"].split(",")) - set(alternative)
+            alternative = set(suppa2_events.at[event_id, "alternative_transcripts"].split(","))
+            others = set(suppa2_events.at[event_id, "total_transcripts"].split(",")) - alternative
             assert all(carries(t, ev["inclusion_junctions"]) for t in alternative), event_id
             assert all(carries(t, ev["exclusion_junctions"]) for t in others), event_id
+            assert isinstance(ev["inclusion_transcripts"], tuple)
+            assert isinstance(ev["exclusion_transcripts"], tuple)
+            assert set(ev["inclusion_transcripts"]) == alternative, event_id
+            assert set(ev["exclusion_transcripts"]) == others, event_id

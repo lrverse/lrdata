@@ -1,9 +1,9 @@
 """The :class:`LongData` container.
 
-A small :class:`mudata.MuData` subclass that adds exactly three
+A :class:`mudata.MuData` subclass (``axis == 0``) that adds three
 data-structure features long-read transcriptomics needs:
 
-1. Shared cell-axis enforcement across modalities.
+1. Shared cell-axis enforcement across modalities and global ``obs``.
 2. A first-class :class:`TranscriptCatalog` slot (outside ``uns``).
 3. Optional cell-to-BAM provenance via ``obs[sample_col]`` and
    ``uns["bams"]``.
@@ -16,14 +16,19 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Mapping
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
+import scipy.sparse as sp
 from anndata import AnnData
+from anndata._core.aligned_mapping import AxisArrays, PairwiseArrays
 from mudata import MuData
-from mudata._core.mudata import ModDict
+from mudata._core.mudata import ModalityMapAxisArrays, ModDict
 
+from ._tables import _TUPLE_COLS
 from .catalog import TranscriptCatalog
 from .options import _quiet_mudata
 
@@ -31,44 +36,80 @@ _REQUIRED_BAM_COLUMNS: tuple[str, ...] = ("sample_col", "sample_name", "path")
 
 _CATALOG_TABLE_FOR_MOD: dict[str, str] = {
     "gene": "genes",
+    "gene_sr": "genes",
     "transcript": "transcripts",
     "junction": "junctions",
+    "event": "events",
 }
 
 
-def _assert_modalities_aligned(
-    mod: Mapping[str, AnnData], *, context: str, hint: str = "",
-) -> None:
-    """Raise unless every modality carries the same cells in the same order.
+def _check_unique_obs(idx: pd.Index, *, label: str) -> None:
+    if not idx.is_unique:
+        dups = list(idx[idx.duplicated()].unique()[:3])
+        raise ValueError(
+            f"{label}: obs_names contains duplicate barcode(s) (e.g. {dups!r}); "
+            f"LongData requires unique cell barcodes."
+        )
 
-    The single implementation of the shared-cell invariant. ``LongData``
-    pairs cells across modalities **by row position**, which ``MuData``
-    itself does not require — MuData records an ``obsmap`` instead. The
-    invariant is what lets that lookup be skipped, so it has to be
-    checked wherever it could have been broken rather than assumed.
-    """
+
+def _check_same_cell_set(
+    cur: pd.Index,
+    ref: pd.Index,
+    *,
+    cur_name: str,
+    ref_name: str,
+    context: str,
+    hint: str = "",
+) -> None:
+    """Validate that *cur* and *ref* have unique barcodes forming the same set."""
+    _check_unique_obs(ref, label=f"{context}: modality {ref_name!r}")
+    _check_unique_obs(cur, label=f"{context}: modality {cur_name!r}")
+    if len(cur) == len(ref) and cur.equals(ref):
+        return
+    only_ref = ref.difference(cur)
+    only_cur = cur.difference(ref)
+    if len(only_ref) or len(only_cur):
+        sample_ref = sorted(only_ref, key=str)[:3]
+        sample_cur = sorted(only_cur, key=str)[:3]
+        raise ValueError(
+            f"{context}: modality {cur_name!r} obs_names disagree with "
+            f"{ref_name!r} — {len(only_ref)} only in {ref_name} "
+            f"(e.g. {sample_ref!r}), {len(only_cur)} only in {cur_name} "
+            f"(e.g. {sample_cur!r}). LongData requires shared cells "
+            f"across modalities.{hint}"
+        )
+
+
+def _reorder_to_ref(ad: AnnData, ref: pd.Index) -> AnnData:
+    if ad.obs_names.equals(ref):
+        return ad
+    pos = ad.obs_names.get_indexer(ref)
+    return ad[pos].copy()
+
+
+def _assert_modalities_aligned(
+    mod: Mapping[str, AnnData],
+    *,
+    global_obs: pd.Index | None = None,
+    context: str,
+    hint: str = "",
+) -> None:
+    """Raise unless every modality (and optionally global ``obs``) carries the
+    same unique cells in the same order."""
     items = [(k, v) for k, v in mod.items() if isinstance(v, AnnData)]
-    if len(items) < 2:
+    if not items:
         return
     ref_name, ref_ad = items[0]
     ref = ref_ad.obs_names
+    _check_unique_obs(ref, label=f"{context}: modality {ref_name!r}")
     for name, ad in items[1:]:
         if ad.obs_names.equals(ref):
             continue
-        ref_set, cur_set = set(ref), set(ad.obs_names)
-        if ref_set != cur_set:
-            only_ref = sorted(ref_set - cur_set)
-            only_cur = sorted(cur_set - ref_set)
-            raise ValueError(
-                f"{context}: modality {name!r} obs_names disagree with "
-                f"{ref_name!r} — {len(only_ref)} only in {ref_name} "
-                f"(e.g. {only_ref[:3]!r}), {len(only_cur)} only in {name} "
-                f"(e.g. {only_cur[:3]!r}). LongData requires shared cells "
-                f"across modalities.{hint}"
-            )
-        first = next(
-            i for i, (a, b) in enumerate(zip(ref, ad.obs_names)) if a != b
+        _check_same_cell_set(
+            ad.obs_names, ref,
+            cur_name=name, ref_name=ref_name, context=context, hint=hint,
         )
+        first = int(np.flatnonzero(ad.obs_names.to_numpy() != ref.to_numpy())[0])
         raise ValueError(
             f"{context}: modality {name!r} holds the same cells as "
             f"{ref_name!r} but in a different order (first difference at "
@@ -76,13 +117,112 @@ def _assert_modalities_aligned(
             f"LongData pairs cells across modalities by position, so the "
             f"order has to match.{hint}"
         )
+    if global_obs is not None and not global_obs.equals(ref):
+        _check_same_cell_set(
+            global_obs, ref,
+            cur_name="obs", ref_name=ref_name, context=context, hint=hint,
+        )
+        first = int(np.flatnonzero(global_obs.to_numpy() != ref.to_numpy())[0])
+        raise ValueError(
+            f"{context}: global obs_names holds the same cells as "
+            f"{ref_name!r} but in a different order (first difference at "
+            f"row {first}: {ref[first]!r} vs {global_obs[first]!r}).{hint}"
+        )
+
+
+def _slice_axis_map(val: Any, pos: np.ndarray, new_index: pd.Index) -> Any:
+    """Dtype-preserving row slice for ``obsm`` / ``varm`` entries."""
+    if isinstance(val, pd.DataFrame):
+        out = val.iloc[pos].copy()
+        out.index = new_index
+        return out
+    if sp.issparse(val):
+        return val.tocsr()[pos, :].copy()
+    if isinstance(val, np.ndarray):
+        return val[pos].copy()
+    return val[pos]
+
+
+def _classify_index_transition(
+    old_idx: pd.Index, new_idx: pd.Index,
+) -> tuple[str, np.ndarray | None]:
+    """Classify how *new_idx* relates to *old_idx*: same, subset, rename, or incompatible."""
+    if old_idx.equals(new_idx):
+        return "same", None
+    pos = old_idx.get_indexer(new_idx) if old_idx.is_unique else None
+    if pos is not None and (pos >= 0).all():
+        return "subset", pos
+    if len(new_idx) == len(old_idx) and (pos is None or (pos == -1).all()):
+        return "rename", None
+    return "incompatible", None
+
+
+def _slice_pairwise_map(val: Any, pos: np.ndarray) -> Any:
+    """O(nnz) 1D CSR slice for sparse ``obsp`` / ``varp``, dense ``np.ix_`` otherwise."""
+    if sp.issparse(val):
+        return val.tocsr()[pos, :][:, pos].copy()
+    if isinstance(val, np.ndarray):
+        return val[np.ix_(pos, pos)].copy()
+    return val[pos, :][:, pos]
+
+
+def _copy_mapping_value(val: Any) -> Any:
+    if isinstance(val, pd.DataFrame):
+        return val.copy()
+    if sp.issparse(val):
+        return val.copy()
+    if isinstance(val, np.ndarray):
+        return val.copy()
+    return deepcopy(val)
+
+
+def _build_obs_maps(
+    mod: Mapping[str, AnnData], n_obs: int,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    idx = np.arange(1, n_obs + 1, dtype=np.uint32)
+    mask = np.ones((n_obs, 1), dtype=bool)
+    obsmap = {m: idx.copy() for m in mod}
+    obsm_masks = {m: mask.copy() for m in mod}
+    return obsmap, obsm_masks
+
+
+def _build_var_maps(
+    mod: Mapping[str, AnnData],
+) -> tuple[pd.Index, dict[str, np.ndarray], dict[str, np.ndarray]]:
+    total = sum(ad.n_vars for ad in mod.values())
+    if not mod:
+        return pd.Index([], dtype="object"), {}, {}
+    var_names = pd.Index(
+        np.concatenate([ad.var_names.to_numpy() for ad in mod.values()])
+        if total else np.empty(0, dtype=object)
+    )
+    varmap: dict[str, np.ndarray] = {}
+    varm_masks: dict[str, np.ndarray] = {}
+    offset = 0
+    for m, ad in mod.items():
+        nv = ad.n_vars
+        vm = np.zeros(total, dtype=np.uint32)
+        mask = np.zeros((total, 1), dtype=bool)
+        if nv:
+            vm[offset:offset + nv] = np.arange(1, nv + 1, dtype=np.uint32)
+            mask[offset:offset + nv, 0] = True
+        varmap[m] = vm
+        varm_masks[m] = mask
+        offset += nv
+    return var_names, varmap, varm_masks
+
+
+def _is_accessor(index: Any) -> bool:
+    mod = type(index).__module__
+    return mod.startswith(("anndata.acc", "mudata.acc"))
 
 
 class AlignedModDict(ModDict):
     """Modality mapping that enforces ``LongData`` shared-cell invariants.
 
-    Assignments validate cell alignment against the existing modalities,
-    reorder when only the order differs, and refresh MuData's global
+    Every mutating operation validates type & cell alignment against existing
+    modalities, reorders incoming modalities when only the order differs,
+    rolls back cleanly if ``owner.update()`` fails, and refreshes global
     indices once under ``pull_on_update=False``.
     """
 
@@ -90,46 +230,136 @@ class AlignedModDict(ModDict):
         super().__init__()
         object.__setattr__(self, "_owner", owner)
 
-    def __setitem__(self, key: str, value: Any) -> None:
+    def _get_owner(self) -> "LongData":
+        return object.__getattribute__(self, "_owner")
+
+    def _guard_view(self) -> "LongData":
+        owner = self._get_owner()
+        if owner.is_view:
+            raise ValueError(
+                "Cannot modify modalities on a LongData view; call .copy() first."
+            )
+        return owner
+
+    def _commit(self, owner: "LongData", snapshot: dict[str, AnnData]) -> None:
+        try:
+            owner.update()
+        except Exception:
+            dict.clear(self)
+            dict.update(self, snapshot)
+            raise
+
+    def _prepare_value(
+        self,
+        key: str,
+        value: Any,
+        existing: Mapping[str, AnnData],
+    ) -> AnnData:
         if not isinstance(value, AnnData):
             raise TypeError(
                 f"LongData modality value must be AnnData, got "
                 f"{type(value).__name__}."
             )
+        if existing:
+            ref_name, ref_ad = next(iter(existing.items()))
+            _check_same_cell_set(
+                value.obs_names, ref_ad.obs_names,
+                cur_name=key, ref_name=ref_name,
+                context=f"cannot assign modality {key!r}",
+                hint=" Fix upstream barcodes before assignment.",
+            )
+            value = _reorder_to_ref(value, ref_ad.obs_names)
+        else:
+            _check_unique_obs(value.obs_names, label=f"modality {key!r}")
+        return value
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        owner = self._guard_view()
         existing = {k: v for k, v in dict.items(self) if k != key}
         if existing:
-            # The incoming value is reordered to match an existing modality,
-            # so that modality has to be trustworthy. Picking one out of a
-            # set that already disagrees would drag a correct assignment
-            # into a stale order — silently, and with the choice decided by
-            # dictionary order.
             _assert_modalities_aligned(
                 existing,
                 context=f"cannot assign modality {key!r}",
                 hint=" Repair the container before assigning into it.",
             )
-            ref_name, ref_ad = next(iter(existing.items()))
-            ref = list(ref_ad.obs_names)
-            ref_set = set(ref)
-            cur_set = set(value.obs_names)
-            if cur_set != ref_set:
-                only_in_ref = ref_set - cur_set
-                only_in_cur = cur_set - ref_set
-                raise ValueError(
-                    f"Modality {key!r} obs_names disagree with existing "
-                    f"modality {ref_name!r}: {len(only_in_ref)} only in "
-                    f"{ref_name}, {len(only_in_cur)} only in {key}. "
-                    f"Fix upstream barcodes before assignment."
-                )
-            if list(value.obs_names) != ref:
-                value = value[ref].copy()
+        value = self._prepare_value(key, value, existing)
+        snapshot = dict(dict.items(self))
         dict.__setitem__(self, key, value)
-        owner = object.__getattribute__(self, "_owner")
-        owner.update()
+        self._commit(owner, snapshot)
+
+    def __delitem__(self, key: str) -> None:
+        owner = self._guard_view()
+        snapshot = dict(dict.items(self))
+        dict.__delitem__(self, key)
+        self._commit(owner, snapshot)
+
+    def pop(self, key: str, *default: Any) -> Any:
+        owner = self._guard_view()
+        if not dict.__contains__(self, key):
+            if default:
+                return default[0]
+            raise KeyError(key)
+        snapshot = dict(dict.items(self))
+        old_val = dict.pop(self, key)
+        self._commit(owner, snapshot)
+        return old_val
+
+    def popitem(self) -> tuple[str, AnnData]:
+        owner = self._guard_view()
+        snapshot = dict(dict.items(self))
+        item = dict.popitem(self)
+        self._commit(owner, snapshot)
+        return item
+
+    def clear(self) -> None:
+        owner = self._guard_view()
+        if not len(self):
+            return
+        snapshot = dict(dict.items(self))
+        dict.clear(self)
+        self._commit(owner, snapshot)
+
+    def update(self, other: Any = (), /, **kwargs: Any) -> None:
+        owner = self._guard_view()
+        incoming: dict[str, Any] = {}
+        if isinstance(other, Mapping):
+            incoming.update(other)
+        else:
+            for k, v in other:
+                incoming[k] = v
+        incoming.update(kwargs)
+        if not incoming:
+            return
+        remaining = {k: v for k, v in dict.items(self) if k not in incoming}
+        if remaining:
+            _assert_modalities_aligned(
+                remaining,
+                context="cannot update modalities",
+                hint=" Repair the container before updating it.",
+            )
+        prepared: dict[str, AnnData] = {}
+        ref_pool: dict[str, AnnData] = dict(remaining)
+        for k, v in incoming.items():
+            ad = self._prepare_value(k, v, ref_pool)
+            prepared[k] = ad
+            ref_pool[k] = ad
+        snapshot = dict(dict.items(self))
+        dict.update(self, prepared)
+        self._commit(owner, snapshot)
+
+    def setdefault(self, key: str, default: Any = None) -> AnnData:
+        if dict.__contains__(self, key):
+            return dict.__getitem__(self, key)
+        self[key] = default
+        return dict.__getitem__(self, key)
+
+    def __ior__(self, other: Mapping[str, Any]) -> "AlignedModDict":
+        self.update(other)
+        return self
 
 
 class LongData(MuData):
-    """``MuData`` subclass for long-read single-cell transcriptomics.
+    """``MuData`` subclass (``axis == 0``) for long-read single-cell transcriptomics.
 
     Parameters
     ----------
@@ -141,7 +371,7 @@ class LongData(MuData):
         Optional :class:`TranscriptCatalog`. Stored on a top-level
         ``_catalog`` slot, not inside ``uns``. When promoting a
         ``MuData`` / ``LongData``, the source's catalog is preserved
-        (all global annotations are) unless this argument overrides it.
+        unless this argument overrides it.
     bam_path
         Optional BAM file path. When provided, populates
         ``obs[sample_col]`` for every cell with ``sample_name`` and
@@ -158,21 +388,6 @@ class LongData(MuData):
         sliced views.
     index
         Internal: slice index passed through to ``MuData._init_as_view``.
-    **kwargs
-        Forwarded to ``MuData.__init__`` for the ``_init_from_dict_``
-        reconstruction path used by ``mudata.concat`` and direct I/O.
-
-    Raises
-    ------
-    TypeError
-        Modality value is not ``AnnData`` (raised by the underlying
-        ``MuData`` constructor); ``catalog`` is not a
-        :class:`TranscriptCatalog`.
-    ValueError
-        Modalities have mismatching cell sets; promotion from a
-        ``MuData`` whose modalities do not share cells, or share them
-        in a different order; BAM kwargs supplied on an empty object;
-        BAM table fails validation.
     """
 
     def __init__(
@@ -192,39 +407,76 @@ class LongData(MuData):
                 raise ValueError("as_view=True requires a parent LongData.")
             with _quiet_mudata():
                 super().__init__(data, as_view=True, index=index)
+            aligned_view_mod = AlignedModDict(self)
+            dict.update(aligned_view_mod, self._mod)
+            self._mod = aligned_view_mod
             self._catalog = getattr(data, "_catalog", None)
             return
 
+        axis = kwargs.pop("axis", 0)
+        if axis != 0:
+            raise ValueError(
+                f"LongData requires axis=0 (shared cells across modalities), got axis={axis!r}."
+            )
+
         src_catalog: TranscriptCatalog | None = None
 
-        if isinstance(data, MuData) and not kwargs:
-            self._validate_shared_cells(data.mod)
-            src_catalog = getattr(data, "_catalog", None)
-            with _quiet_mudata():
-                super().__init__(
-                    data={k: v for k, v in data.mod.items()},
-                    obs=data.obs.copy(),
-                    var=data.var.copy(),
-                    uns=dict(data.uns),
-                    obsm=dict(data.obsm),
-                    varm=dict(data.varm),
-                    obsp=dict(data.obsp),
-                    varp=dict(data.varp),
-                    obsmap=dict(data.obsmap),
-                    varmap=dict(data.varmap),
-                    axis=getattr(data, "_axis", 0),
+        if isinstance(data, MuData):
+            if kwargs:
+                raise TypeError(
+                    f"Unexpected keyword argument(s) when promoting MuData: {sorted(kwargs)!r}."
                 )
-        elif isinstance(data, Mapping) and not kwargs:
+            src_axis = getattr(data, "_axis", 0)
+            if src_axis != 0:
+                raise ValueError(
+                    f"cannot promote MuData to LongData: expected axis=0, got axis={src_axis!r}."
+                )
+            self._validate_shared_cells(data.mod, global_obs=data.obs_names)
+            src_catalog = getattr(data, "_catalog", None)
+            mods = {
+                k: (v.copy() if v.is_view else v)
+                for k, v in data.mod.items()
+            }
+            self._init_parts(
+                mods,
+                obs=data.obs.copy(),
+                var=data.var.copy(),
+                obsm={k: v for k, v in data.obsm.items() if k not in mods},
+                varm={k: v for k, v in data.varm.items() if k not in mods},
+                obsp=dict(data.obsp),
+                varp=dict(data.varp),
+                obsmap=None,
+                varmap=dict(data.varmap) if len(data.varmap) == len(mods) else None,
+                uns=dict(data._uns),
+            )
+        elif isinstance(data, Mapping):
+            if kwargs:
+                raise TypeError(f"Unexpected keyword argument(s): {sorted(kwargs)!r}.")
             aligned = self._align_cells_in_dict(dict(data))
-            with _quiet_mudata():
-                super().__init__(aligned)
+            ref_obs = (
+                next(iter(aligned.values())).obs_names.copy()
+                if aligned else pd.Index([], dtype="object")
+            )
+            var_names, varmap, _ = _build_var_maps(aligned)
+            self._init_parts(
+                aligned,
+                obs=pd.DataFrame(index=ref_obs),
+                var=pd.DataFrame(index=var_names),
+                varmap=varmap,
+            )
+        elif data is None:
+            if kwargs:
+                raise TypeError(f"Unexpected keyword argument(s): {sorted(kwargs)!r}.")
+            self._init_parts(
+                {},
+                obs=pd.DataFrame(index=pd.Index([], dtype="object")),
+                var=pd.DataFrame(index=pd.Index([], dtype="object")),
+            )
         else:
-            with _quiet_mudata():
-                super().__init__(data, as_view=False, index=index, **kwargs)
-
-        aligned_mod = AlignedModDict(self)
-        dict.update(aligned_mod, self._mod)
-        self._mod = aligned_mod
+            raise TypeError(
+                f"LongData expects a modality Mapping, MuData, or None; "
+                f"got {type(data).__name__}."
+            )
 
         self._catalog = None
         effective_catalog = catalog if catalog is not None else src_catalog
@@ -246,7 +498,6 @@ class LongData(MuData):
         if sample_name is None:
             sample_name = Path(os.fspath(bam_path)).stem
 
-        # single-sample construction: the whole object is `sample_name`.
         self._assign_sample(
             sample_col=sample_col,
             sample_name=sample_name,
@@ -261,14 +512,101 @@ class LongData(MuData):
 
         _validate_bams(self)
 
+    def _init_parts(
+        self,
+        mod: Mapping[str, AnnData],
+        *,
+        obs: pd.DataFrame,
+        var: pd.DataFrame,
+        obsm: Mapping[str, Any] | None = None,
+        varm: Mapping[str, Any] | None = None,
+        obsp: Mapping[str, Any] | None = None,
+        varp: Mapping[str, Any] | None = None,
+        obsmap: Mapping[str, np.ndarray] | None = None,
+        varmap: Mapping[str, np.ndarray] | None = None,
+        uns: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Assemble all ``MuData`` / ``LongData`` slots directly with zero ``update()``."""
+        self._init_common()
+        self._axis = 0
+        aligned_mod = AlignedModDict(self)
+        dict.update(aligned_mod, mod)
+        self._mod = aligned_mod
+        self._obs = obs
+        self._var = var
+
+        n_obs = len(obs)
+        default_obsmap, obsm_masks = _build_obs_maps(self._mod, n_obs)
+        obsmap_store = dict(obsmap) if obsmap is not None else default_obsmap
+
+        if varmap is not None:
+            varmap_store = dict(varmap)
+            varm_masks = {m: (np.asarray(mp) > 0).reshape(-1, 1) for m, mp in varmap_store.items()}
+        else:
+            _, varmap_store, varm_masks = _build_var_maps(self._mod)
+
+        obsm_store = dict(obsm) if obsm is not None else {}
+        obsm_store.update(obsm_masks)
+        varm_store = dict(varm) if varm is not None else {}
+        varm_store.update(varm_masks)
+
+        self._obsm = AxisArrays(self, axis=0, store=obsm_store)
+        self._obsp = PairwiseArrays(self, axis=0, store=dict(obsp) if obsp is not None else {})
+        self._obsmap = ModalityMapAxisArrays(self, axis=0, store=obsmap_store)
+
+        self._varm = AxisArrays(self, axis=1, store=varm_store)
+        self._varp = PairwiseArrays(self, axis=1, store=dict(varp) if varp is not None else {})
+        self._varmap = ModalityMapAxisArrays(self, axis=1, store=varmap_store)
+
+        self._uns = dict(uns) if uns is not None else {}
+
+    @classmethod
+    def _from_parts(
+        cls,
+        mod: Mapping[str, AnnData],
+        *,
+        obs: pd.DataFrame,
+        var: pd.DataFrame,
+        obsm: Mapping[str, Any] | None = None,
+        varm: Mapping[str, Any] | None = None,
+        obsp: Mapping[str, Any] | None = None,
+        varp: Mapping[str, Any] | None = None,
+        obsmap: Mapping[str, np.ndarray] | None = None,
+        varmap: Mapping[str, np.ndarray] | None = None,
+        uns: Mapping[str, Any] | None = None,
+        catalog: TranscriptCatalog | None = None,
+    ) -> "LongData":
+        """Fast internal factory for ``copy``, ``subset_obs``, ``concat``, and IO."""
+        self = cls.__new__(cls)
+        self._init_parts(
+            mod,
+            obs=obs,
+            var=var,
+            obsm=obsm,
+            varm=varm,
+            obsp=obsp,
+            varp=varp,
+            obsmap=obsmap,
+            varmap=varmap,
+            uns=uns,
+        )
+        self._catalog = None
+        if catalog is not None:
+            self.catalog = catalog
+        return self
+
+    def _init_as_actual(self, data: MuData) -> None:
+        super()._init_as_actual(data)
+        aligned_mod = AlignedModDict(self)
+        dict.update(aligned_mod, data.mod)
+        self._mod = aligned_mod
+        self._catalog = getattr(data, "_catalog", None)
+
     @staticmethod
     def _align_cells_in_dict(
         mod: dict[str, AnnData],
     ) -> dict[str, AnnData]:
-        """Validate set equality and reorder per the first modality.
-
-        Mutates and returns ``mod`` for ergonomic chaining.
-        """
+        """Validate unique shared cell sets and reorder per the first modality."""
         if not mod:
             return mod
         items = list(mod.items())
@@ -290,84 +628,260 @@ class LongData(MuData):
                 f"Every modality in LongData must contain the same cells."
             )
         ref_name, ref_ad = items[0]
-        ref = list(ref_ad.obs_names)
-        ref_set = set(ref)
-        if not ref:
+        ref = ref_ad.obs_names
+        _check_unique_obs(ref, label=f"modality {ref_name!r}")
+        if len(ref) == 0:
             return mod
         for name, ad in items[1:]:
-            cur = list(ad.obs_names)
-            cur_set = set(cur)
-            if cur_set != ref_set:
-                only_in_ref = sorted(ref_set - cur_set)
-                only_in_cur = sorted(cur_set - ref_set)
-                raise ValueError(
-                    f"Modality {name!r} obs_names disagree with "
-                    f"{ref_name!r}: {len(only_in_ref)} only in "
-                    f"{ref_name} (e.g. {only_in_ref[:3]!r}), "
-                    f"{len(only_in_cur)} only in {name} "
-                    f"(e.g. {only_in_cur[:3]!r}). Fix upstream barcodes "
-                    f"before constructing LongData."
-                )
-            if cur != ref:
-                mod[name] = ad[ref].copy()
+            if ad.obs_names.equals(ref):
+                continue
+            _check_same_cell_set(
+                ad.obs_names, ref,
+                cur_name=name, ref_name=ref_name,
+                context="cannot construct LongData",
+                hint=" Fix upstream barcodes before constructing LongData.",
+            )
+            mod[name] = _reorder_to_ref(ad, ref)
         return mod
 
     @staticmethod
     def _validate_shared_cells(
         mod: Mapping[str, AnnData],
+        *,
+        global_obs: pd.Index | None = None,
     ) -> None:
-        """Verify a source ``MuData`` satisfies the invariant, cells and order.
-
-        Used on the ``LongData(MuData)`` promotion path. Unlike the mapping
-        path this **rejects** a misordered source rather than reordering it:
-        the promotion carries the source's ``obs`` / ``obsm`` / ``obsp`` /
-        ``obsmap`` across unchanged, and reordering the modalities under
-        them would leave that bookkeeping pointing at the wrong rows.
-        MuData is free to hold modalities in any order — it resolves them
-        through ``obsmap`` — so this is LongData's own requirement to state.
-        """
+        """Verify a source ``MuData`` satisfies the shared-cell order invariant."""
         _assert_modalities_aligned(
             mod,
+            global_obs=global_obs,
             context="cannot promote MuData to LongData",
             hint=(
-                " Reindex the source modalities to a common cell order "
-                "first, e.g. mdata.mod[k] = mdata.mod[k][ref_names].copy()."
+                " Reindex the source modalities (and global obs) to a common "
+                "cell order first, e.g. mdata.mod[k] = mdata.mod[k][ref_names].copy()."
             ),
         )
 
-    def update(self, *args, **kwargs) -> None:
-        """Refresh MuData's global indices, then re-check the invariant.
+    def _reset_obs_empty(self) -> None:
+        self._obs = pd.DataFrame(index=pd.Index([], dtype="object"))
+        self._obsm = AxisArrays(self, axis=0, store={})
+        self._obsp = PairwiseArrays(self, axis=0, store={})
+        self._obsmap = ModalityMapAxisArrays(self, axis=0, store={})
 
-        The refresh runs under ``pull_on_update=False``. That is the
-        semantics ``LongData`` is built on — every call site sets global
-        annotations explicitly, so an implicit modality → global pull
-        would overwrite them — and scoping it here rather than at each
-        caller is what makes it true for ``ldata.update()`` too, not only
-        for the paths that remembered to ask for it.
+    def _reset_var_empty(self) -> None:
+        self._var = pd.DataFrame(index=pd.Index([], dtype="object"))
+        self._varm = AxisArrays(self, axis=1, store={})
+        self._varp = PairwiseArrays(self, axis=1, store={})
+        self._varmap = ModalityMapAxisArrays(self, axis=1, store={})
 
-        ``update()`` is the documented step after any low-level ``.mod``
-        mutation, and it is the only place ``LongData`` can notice one:
-        ``AnnData._inplace_subset_obs`` — which ``sclr.pp.filter_cells``
-        calls per modality — never reaches
-        :meth:`AlignedModDict.__setitem__`. Rebuilding the indices without
-        checking would bless a misalignment instead of reporting it.
+    def _update_obs(self, *, check_aligned: bool) -> None:
+        mod = dict(self._mod)
+        if not mod:
+            if self.n_obs > 0 or len(self._obsmap):
+                self._reset_obs_empty()
+            return
 
-        The check is inert until ``__init__`` has installed the
-        :class:`AlignedModDict`, so it does not fire on partially-built
-        containers or on views.
-        """
+        if check_aligned:
+            _assert_modalities_aligned(
+                mod,
+                context="LongData modalities are out of alignment",
+                hint=(
+                    " A modality was mutated in place without going through "
+                    "ldata.mod[...] = ...; re-assign or call align_to() to repair."
+                ),
+            )
+
+        new_idx = next(iter(mod.values())).obs_names
+        old_idx = self._obs.index
+        prev_mods = set(self._obsmap.keys())
+        cur_mods = set(mod.keys())
+        stale_mods = prev_mods - cur_mods
+        obsmap, obsm_masks = _build_obs_maps(mod, len(new_idx))
+
+        if len(old_idx) == 0:
+            self._obs = pd.DataFrame(index=new_idx.copy())
+            self._obsm = AxisArrays(self, axis=0, store=dict(obsm_masks))
+            self._obsp = PairwiseArrays(self, axis=0, store={})
+            self._obsmap = ModalityMapAxisArrays(self, axis=0, store=obsmap)
+            return
+
+        mode, pos = _classify_index_transition(old_idx, new_idx)
+        if mode == "incompatible":
+            raise NotImplementedError(
+                "obs_names seem to have been renamed and filtered at the same time. "
+                "There is no way to restore the order. Re-create the container from "
+                "its modalities: LongData(ldata.mod)."
+            )
+        if mode == "same":
+            for k in stale_mods:
+                self._obsm.pop(k, None)
+            self._obsmap.clear()
+            self._obsmap.update(obsmap)
+            for m, mask in obsm_masks.items():
+                self._obsm[m] = mask
+            return
+
+        user_obsm = {
+            k: v for k, v in self._obsm.items()
+            if k not in cur_mods and k not in prev_mods
+        }
+        user_obsp = dict(self._obsp)
+
+        if mode == "subset":
+            assert pos is not None
+            new_obs = self._obs.iloc[pos].copy()
+            new_obsm = {k: _slice_axis_map(v, pos, new_idx) for k, v in user_obsm.items()}
+            new_obsp = {k: _slice_pairwise_map(v, pos) for k, v in user_obsp.items()}
+        else:
+            # Pure barcode rename (same count, no positional match): keep rows positionally.
+            new_obs = self._obs.copy()
+            new_obs.index = new_idx.copy()
+            new_obsm = {}
+            for k, v in user_obsm.items():
+                if isinstance(v, pd.DataFrame):
+                    df_copy = v.copy()
+                    df_copy.index = new_idx.copy()
+                    new_obsm[k] = df_copy
+                else:
+                    new_obsm[k] = v
+            new_obsp = user_obsp
+
+        new_obsm.update(obsm_masks)
+        self._obs = new_obs
+        self._obsm = AxisArrays(self, axis=0, store=new_obsm)
+        self._obsp = PairwiseArrays(self, axis=0, store=new_obsp)
+        self._obsmap = ModalityMapAxisArrays(self, axis=0, store=obsmap)
+
+    def update_obs(self) -> None:
+        """Refresh global ``obs`` / ``obsm`` / ``obsp`` / ``obsmap`` atomically under
+        the shared-cell invariant (immune to ``MuData._update_attr`` bugs)."""
+        self._update_obs(check_aligned=True)
+
+    def update_var(self) -> None:
+        """Refresh global ``var`` / ``varm`` / ``varp`` / ``varmap`` atomically under
+        ``pull_on_update=False``."""
+        if not self._mod:
+            if self.n_vars > 0 or len(self._varmap):
+                self._reset_var_empty()
+            return
+
+        old_var_names = self._var.index.copy()
+        prev_mods = set(self._varmap.keys())
+        cur_mods = set(self._mod.keys())
+        protected = prev_mods | cur_mods
+
+        user_varm_keys = [k for k in self._varm.keys() if k not in protected]
+        user_varp_keys = list(self._varp.keys())
+
+        # Validate global varm/varp alignment BEFORE mutating any state so a
+        # rejected modality addition leaves global var/varm/varp intact.
+        mode = "none"
+        pos: np.ndarray | None = None
+        if user_varm_keys or user_varp_keys:
+            candidate_var_names = pd.Index(
+                np.concatenate([ad.var_names.to_numpy() for ad in self._mod.values()])
+            )
+            mode, pos = _classify_index_transition(old_var_names, candidate_var_names)
+            if mode == "incompatible":
+                keys = sorted(user_varm_keys + user_varp_keys)
+                raise ValueError(
+                    f"update_var: cannot align global varm/varp ({keys!r}) when "
+                    f"adding or expanding variables ({len(old_var_names)} -> "
+                    f"{len(candidate_var_names)} vars); clear global varm/varp "
+                    f"first or recompute them after updating modalities."
+                )
+
+        saved_varm = {k: self._varm.pop(k) for k in user_varm_keys}
+        saved_varp = {k: self._varp.pop(k) for k in user_varp_keys}
+        for k in prev_mods - cur_mods:
+            self._varm.pop(k, None)
+
         with _quiet_mudata():
-            super().update(*args, **kwargs)
+            super().update_var()
+
+        if mode == "none":
+            return
+
+        new_var_names = self._var.index
+        if mode == "same":
+            for k, v in saved_varm.items():
+                self._varm[k] = v
+            for k, v in saved_varp.items():
+                self._varp[k] = v
+        elif mode == "subset":
+            assert pos is not None
+            for k, v in saved_varm.items():
+                self._varm[k] = _slice_axis_map(v, pos, new_var_names)
+            for k, v in saved_varp.items():
+                self._varp[k] = _slice_pairwise_map(v, pos)
+        elif mode == "rename":
+            for k, v in saved_varm.items():
+                if isinstance(v, pd.DataFrame):
+                    df_copy = v.copy()
+                    df_copy.index = new_var_names.copy()
+                    self._varm[k] = df_copy
+                else:
+                    self._varm[k] = v
+            for k, v in saved_varp.items():
+                self._varp[k] = v
+
+    def update(self) -> None:
+        """Validate shared-cell alignment first, then refresh global indices atomically."""
         mod = getattr(self, "_mod", None)
+        if not mod:
+            self._reset_obs_empty()
+            self._reset_var_empty()
+            return
         if isinstance(mod, AlignedModDict):
             _assert_modalities_aligned(
                 dict(mod),
                 context="LongData modalities are out of alignment",
                 hint=(
                     " A modality was mutated in place without going through "
-                    "ldata.mod[...] = ...; re-assign it to repair."
+                    "ldata.mod[...] = ...; re-assign or call align_to() to repair."
                 ),
             )
+        # Pre-check obs transition BEFORE mutating global var state so a
+        # rejected update leaves both obs and var untouched.
+        if len(self._obs.index):
+            new_obs_idx = next(iter(mod.values())).obs_names
+            if _classify_index_transition(self._obs.index, new_obs_idx)[0] == "incompatible":
+                raise NotImplementedError(
+                    "obs_names seem to have been renamed and filtered at the same time. "
+                    "There is no way to restore the order. Re-create the container from "
+                    "its modalities: LongData(ldata.mod)."
+                )
+        self.update_var()
+        self._update_obs(check_aligned=False)
+
+    def _set_names(self, attr: str, axis: int, names) -> None:
+        if attr == "obs":
+            if isinstance(names, pd.Index):
+                if not isinstance(names.name, (str, type(None))):
+                    raise ValueError(
+                        f"LongData expects .obs.index.name to be a string or None, "
+                        f"got {type(names.name).__name__!r}."
+                    )
+                new_idx = names
+            else:
+                new_idx = pd.Index(names)
+            _check_unique_obs(new_idx, label="obs_names")
+            if len(new_idx) != self.n_obs:
+                raise ValueError(
+                    f"The length of provided obs_names ({len(new_idx)}) does not "
+                    f"match n_obs ({self.n_obs})."
+                )
+            if self.is_view:
+                self._init_as_actual(self.copy())
+            self._obs.index = new_idx
+            for ad in self._mod.values():
+                ad.obs_names = new_idx.copy()
+            for k, v in list(self._obsm.items()):
+                if isinstance(v, pd.DataFrame):
+                    v.index = new_idx
+            return
+
+        with _quiet_mudata():
+            super()._set_names(attr, axis, names)
 
     @property
     def catalog(self) -> TranscriptCatalog | None:
@@ -388,12 +902,7 @@ class LongData(MuData):
 
     @property
     def bams(self) -> pd.DataFrame | None:
-        """The BAM-provenance table from ``uns["bams"]`` (reference, not copy).
-
-        Returns ``None`` when no table is set. Mutations through this
-        reference bypass validation; for validated changes use the
-        setter or :meth:`add_bam` / :meth:`update_bam_path`.
-        """
+        """The BAM-provenance table from ``uns["bams"]`` (reference, not copy)."""
         return self.uns.get("bams")
 
     @bams.setter
@@ -413,51 +922,11 @@ class LongData(MuData):
         cells: Iterable[str] | None = None,
         overwrite: bool = False,
     ) -> None:
-        """Register a BAM file and tag cells with its ``sample_name``.
-
-        Parameters
-        ----------
-        path
-            BAM file path.
-        sample_name
-            Sample identifier this BAM corresponds to. Stored in
-            ``obs[sample_col]`` for the affected cells and in the
-            ``sample_name`` column of ``uns["bams"]``.
-        sample_col
-            Column name on ``obs`` and on ``uns["bams"]``. Default
-            ``"sample_name"``.
-        cells
-            Which cells this sample owns:
-
-            * ``None`` (default) — **all** cells are tagged
-              ``sample_name``;
-            * an iterable of ``obs_names`` — only those cells are tagged;
-            * an empty iterable — **no** cell is tagged; the
-              ``uns["bams"]`` row is registered on its own (for
-              provenance whose cells are tagged elsewhere, e.g.
-              externally or after a subset).
-        overwrite
-            Allow overwriting a tagged cell's pre-existing
-            ``obs[sample_col]`` value when it differs from
-            ``sample_name``. Default ``False``.
-
-        Raises
-        ------
-        ValueError
-            ``cells`` references unknown ``obs_names``; a tagged cell
-            already has a different ``obs[sample_col]`` value without
-            ``overwrite=True``; an existing ``(sample_col, sample_name)``
-            row in ``uns["bams"]`` points to a different ``path`` (use
-            :meth:`update_bam_path` to rewrite it).
-        """
+        """Register a BAM file and tag cells with its ``sample_name``."""
         path_str = os.fspath(path)
-
-        # validate first (pure; may raise; nothing mutated yet)
         new_bams = _combine_bams(
             [self.uns.get("bams"), _bam_row(sample_col, sample_name, path_str)]
         )
-        # then commit: the obs assignment re-checks and mutates obs; the
-        # bams table is swapped in last, where it can no longer raise.
         self._assign_sample(
             sample_col=sample_col,
             sample_name=sample_name,
@@ -465,7 +934,6 @@ class LongData(MuData):
             overwrite=overwrite,
         )
         self.uns["bams"] = new_bams
-
         _validate_bams(self)
 
     def update_bam_path(
@@ -475,16 +943,7 @@ class LongData(MuData):
         *,
         sample_col: str = "sample_name",
     ) -> None:
-        """Rewrite the ``path`` for an existing ``(sample_col, sample_name)``.
-
-        Raises
-        ------
-        ValueError
-            ``sample_col`` is absent from ``obs``; ``uns["bams"]`` lacks
-            (or has more than one) row for the pair. A row whose sample
-            currently tags no cell is still updatable — views and
-            subsets keep the full table.
-        """
+        """Rewrite the ``path`` for an existing ``(sample_col, sample_name)``."""
         if sample_col not in self.obs.columns:
             raise ValueError(
                 f"update_bam_path: obs has no column {sample_col!r}. "
@@ -496,6 +955,7 @@ class LongData(MuData):
                 "update_bam_path: uns['bams'] is empty. Use add_bam(...) "
                 "for the first registration."
             )
+        _check_bams_table(bams, obs_columns=self.obs.columns)
         mask = (bams["sample_col"] == sample_col) & (
             bams["sample_name"] == sample_name
         )
@@ -512,20 +972,20 @@ class LongData(MuData):
                 f"(sample_col={sample_col!r}, sample_name={sample_name!r}); "
                 f"the (sample_col, sample_name) key must be unique."
             )
-        bams.loc[mask, "path"] = os.fspath(path)
+        updated = bams.copy()
+        updated.loc[mask, "path"] = os.fspath(path)
+        self.uns["bams"] = updated
         _validate_bams(self)
 
     def __getitem__(self, index):
         if isinstance(index, str):
             return self._mod[index]
+        if _is_accessor(index):
+            return super().__getitem__(index)
         return type(self)(self, as_view=True, index=index)
 
     def require(self, name: str) -> AnnData:
-        """The modality by name, or a ``ValueError`` naming what is present.
-
-        ``ldata[name]`` raises a bare ``KeyError``; this is the lookup
-        for code whose caller should be told what the container holds.
-        """
+        """Return modality *name*, or raise ``ValueError`` listing present ones."""
         if name not in self._mod:
             raise ValueError(
                 f"modality {name!r} not present in this LongData "
@@ -534,112 +994,186 @@ class LongData(MuData):
         return self._mod[name]
 
     def subset_obs(self, index) -> "LongData":
-        """A new :class:`LongData` holding only the selected cells.
+        """Return a new :class:`LongData` holding only the selected cells.
 
-        *index* is anything AnnData-style obs indexing accepts (boolean
-        mask, positions, obs_names). Modalities and global annotations
-        are copied; the catalog is carried by **reference** — it
-        describes the annotation, which subsetting cells does not change
-        — and ``uns`` (including ``bams``) keeps its full tables.
+        Modalities and global annotations are copied; the catalog is carried by
+        reference and ``uns`` keeps its full tables.
         """
         if isinstance(index, str):
             raise TypeError(
                 "subset_obs selects cells; a modality name goes to "
                 "ldata[name]."
             )
-        view = self[index]
-        view._catalog = None
-        out = view.copy()
-        out.catalog = self._catalog
+        if isinstance(index, tuple):
+            raise TypeError(
+                "subset_obs selects cells only (1D obs index); use "
+                "ldata[obs_idx, var_idx].copy() for 2D slicing."
+            )
+        view = self[index, :]
+        out = view._copy(copy_catalog=False)
+        out._catalog = self._catalog
         return out
 
     def align_to(self, reference: str) -> None:
-        """Reorder every modality to ``mod[reference]``'s cell order.
-
-        The repair primitive for a container whose invariant was broken
-        by a low-level edit: assignment-time validation refuses to act in
-        that state (and would pick an arbitrary reference), so this works
-        below it — every modality's cell *set* is validated first, then
-        the misordered ones are reordered, then the invariant is
-        re-established through :meth:`update`.
-
-        Raises
-        ------
-        ValueError
-            *reference* is absent, or a modality's cells differ from the
-            reference's as a set — a data problem reordering cannot fix.
-        """
+        """Reorder every modality and global ``obs``/``obsm``/``obsp`` to
+        ``mod[reference]``'s cell order."""
         ref_ad = self.require(reference)
-        ref = list(ref_ad.obs_names)
-        ref_set = set(ref)
+        ref = ref_ad.obs_names
+        _check_unique_obs(ref, label=f"align_to: reference modality {reference!r}")
         for name, ad in dict.items(self._mod):
-            cur_set = set(ad.obs_names)
-            if cur_set != ref_set:
-                raise ValueError(
-                    f"align_to: modality {name!r} has "
-                    f"{len(cur_set - ref_set)} cell(s) not in "
-                    f"{reference!r} and {len(ref_set - cur_set)} missing; "
-                    f"repair barcodes upstream first."
-                )
+            if ad.obs_names.equals(ref):
+                continue
+            _check_same_cell_set(
+                ad.obs_names, ref,
+                cur_name=name, ref_name=reference,
+                context="align_to",
+                hint=" Repair barcodes upstream first.",
+            )
         for name, ad in list(dict.items(self._mod)):
-            if list(ad.obs_names) != ref:
-                dict.__setitem__(self._mod, name, ad[ref].copy())
+            if not ad.obs_names.equals(ref):
+                dict.__setitem__(self._mod, name, _reorder_to_ref(ad, ref))
         self.update()
 
     def mirror_catalog_columns(
-        self, modality: str, columns: Iterable[str],
+        self,
+        modality: str,
+        columns: Iterable[str],
+        *,
+        table: str | None = None,
     ) -> None:
-        """Copy catalog annotation columns onto a modality's ``var``.
-
-        The catalog and modality ``var`` are separate stores: tools that
-        annotate the catalog do not touch ``var``, and filters that read
-        ``var`` cannot see the catalog. This is the bridge — columns are
-        reindexed by ``var_names``, so features absent from the catalog
-        get NaN.
-        """
-        table_name = _CATALOG_TABLE_FOR_MOD.get(modality)
+        """Copy catalog annotation columns onto a modality's ``var``."""
+        if isinstance(columns, str):
+            raise TypeError(
+                "mirror_catalog_columns: columns must be an iterable of column "
+                f"names, not a single str {columns!r} (pass [{columns!r}])."
+            )
+        table_name = table if table is not None else _CATALOG_TABLE_FOR_MOD.get(modality)
         if table_name is None:
             raise ValueError(
                 f"mirror_catalog_columns: no catalog table backs modality "
-                f"{modality!r} (have: {sorted(_CATALOG_TABLE_FOR_MOD)})."
+                f"{modality!r} (have: {sorted(_CATALOG_TABLE_FOR_MOD)}; "
+                f"pass table=... to override)."
             )
         if self._catalog is None:
             raise ValueError(
                 "mirror_catalog_columns: this LongData has no catalog."
             )
         ad = self.require(modality)
-        table = getattr(self._catalog, table_name)
+        tbl = getattr(self._catalog, table_name, None)
+        if tbl is None:
+            raise ValueError(
+                f"mirror_catalog_columns: catalog.{table_name} is absent."
+            )
         cols = list(columns)
-        missing = [c for c in cols if c not in table.columns]
+        missing = [c for c in cols if c not in tbl.columns]
         if missing:
             raise ValueError(
                 f"mirror_catalog_columns: column(s) {missing!r} not in "
                 f"catalog.{table_name}."
             )
+        seq_cols = set(_TUPLE_COLS.get(table_name, ()))
+        bad_seq = [c for c in cols if c in seq_cols]
+        if bad_seq:
+            raise ValueError(
+                f"mirror_catalog_columns: sequence-valued column(s) {bad_seq!r} "
+                f"stay on catalog.{table_name} (AnnData.var cannot serialize "
+                f"sequence objects)."
+            )
         for col in cols:
-            ad.var[col] = table[col].reindex(ad.var_names)
+            ad.var[col] = tbl[col].reindex(ad.var_names)
 
-    def copy(self, filename=None) -> "LongData":
-        """Return a deep copy.
+    def _copy(self, *, copy_catalog: bool = True) -> "LongData":
+        """Direct single-pass deep copy in memory (0 ``MuData.update()`` calls)."""
+        mods = {k: v.copy() for k, v in self._mod.items()}
+        obs_df = pd.DataFrame(self.obs.copy()) if self.is_view else self.obs.copy()
+        var_df = pd.DataFrame(self.var.copy()) if self.is_view else self.var.copy()
+        obsm = {
+            k: _copy_mapping_value(v)
+            for k, v in self.obsm.items()
+            if k not in mods
+        }
+        varm = {
+            k: _copy_mapping_value(v)
+            for k, v in self.varm.items()
+            if k not in mods
+        }
+        obsp = {k: _copy_mapping_value(v) for k, v in self.obsp.items()}
+        varp = {k: _copy_mapping_value(v) for k, v in self.varp.items()}
+        obsmap = {k: np.array(v, copy=True) for k, v in self.obsmap.items()}
+        varmap = {k: np.array(v, copy=True) for k, v in self.varmap.items()}
+        uns = deepcopy(self._uns)
+        cat = None
+        if copy_catalog and self._catalog is not None:
+            cat = self._catalog.copy()
+        return type(self)._from_parts(
+            mods,
+            obs=obs_df,
+            var=var_df,
+            obsm=obsm,
+            varm=varm,
+            obsp=obsp,
+            varp=varp,
+            obsmap=obsmap,
+            varmap=varmap,
+            uns=uns,
+            catalog=cat,
+        )
 
-        Modalities are deep-copied via :meth:`AnnData.copy`. The
-        catalog is deep-copied via :meth:`TranscriptCatalog.copy`.
-        Global annotations follow the underlying ``MuData.copy``
-        semantics.
-        """
-        base = super().copy(filename=filename)
-        new = type(self)(base)
-        if self._catalog is not None:
-            new.catalog = self._catalog.copy()
-        return new
+    def copy(self, *, copy_catalog: bool = True) -> "LongData":
+        """Return an independent deep copy."""
+        return self._copy(copy_catalog=copy_catalog)
+
+    def write_h5lr(
+        self,
+        filename: str | os.PathLike[str],
+        **kwargs: Any,
+    ) -> None:
+        """Write this :class:`LongData` to an ``.h5lr`` file."""
+        from .io import write_h5lr
+
+        write_h5lr(filename, self, **kwargs)
+
+    write = write_h5lr
+
+    def write_zarr(
+        self,
+        store: Any,
+        **kwargs: Any,
+    ) -> None:
+        """Write this :class:`LongData` to a Zarr store."""
+        from .io import write_zarr
+
+        write_zarr(store, self, **kwargs)
+
+    def write_h5mu(self, filename: str | os.PathLike[str] | None = None, **kwargs: Any) -> None:
+        """Disabled on :class:`LongData` to prevent silently dropping ``catalog``."""
+        raise TypeError(
+            "LongData cannot be written via write_h5mu (which would drop "
+            "ldata.catalog and write encoding-type='mudata'); use "
+            "ldata.write_h5lr(...) or lrdata.write_h5lr(...) instead."
+        )
 
     def __repr__(self) -> str:
+        prefix = "View of " if self.is_view else ""
         lines = [
-            f"LongData object with n_obs x n_vars = {self.n_obs} x "
+            f"{prefix}LongData object with n_obs x n_vars = {self.n_obs} x "
             f"{self.n_vars}",
-            f"  {len(self._mod)} modalit"
-            f"{'y' if len(self._mod) == 1 else 'ies'}",
         ]
+        mod_keys = set(self._mod.keys())
+        for attr in ("obs", "var", "uns", "obsm", "varm", "obsp", "varp"):
+            obj = getattr(self, attr, None)
+            if obj is None:
+                continue
+            keys = (
+                list(obj.columns) if isinstance(obj, pd.DataFrame)
+                else [k for k in obj.keys() if not (attr in ("obsm", "varm") and k in mod_keys)]
+            )
+            if keys:
+                lines.append(f"  {attr}: {', '.join(repr(k) for k in keys)}")
+        lines.append(
+            f"  {len(self._mod)} modalit"
+            f"{'y' if len(self._mod) == 1 else 'ies'}"
+        )
         if self._mod:
             name_pad = max(len(name) for name in self._mod) + 1
             for name, ad in self._mod.items():
@@ -647,9 +1181,15 @@ class LongData(MuData):
                     f"    {name + ':':<{name_pad + 1}} "
                     f"{ad.n_obs} x {ad.n_vars}"
                 )
-        lines.append(
-            f"  catalog: {'present' if self._catalog is not None else 'absent'}"
-        )
+        if self._catalog is not None:
+            cat = self._catalog
+            lines.append(
+                f"  catalog: present ({len(cat.genes):,} genes, "
+                f"{len(cat.transcripts):,} transcripts, "
+                f"{len(cat.junctions):,} junctions)"
+            )
+        else:
+            lines.append("  catalog: absent")
         if "bams" in self.uns and isinstance(self.uns["bams"], pd.DataFrame):
             lines.append(
                 f"  bams: {len(self.uns['bams'])} row"
@@ -665,23 +1205,11 @@ class LongData(MuData):
         cells: Iterable[str] | None,
         overwrite: bool,
     ) -> None:
-        """Tag cells with ``sample_name`` in ``obs[sample_col]``.
-
-        The single obs-side primitive shared by construction and
-        :meth:`add_bam`. ``cells=None`` tags **all** cells (single-sample
-        semantics); an explicit iterable tags only those cells; an empty
-        iterable tags none (the column is still ensured, so a
-        ``uns["bams"]`` row referencing ``sample_col`` validates). All
-        checks run before any mutation, so a rejected call leaves ``obs``
-        untouched.
-
-        Raises
-        ------
-        ValueError
-            ``cells`` references unknown ``obs_names``; a target cell
-            already carries a different non-missing value while
-            ``overwrite`` is ``False``.
-        """
+        """Tag cells with ``sample_name`` in ``obs[sample_col]``."""
+        if isinstance(cells, str):
+            raise TypeError(
+                f"add_bam: cells must be an iterable of obs_names, not a single str {cells!r}."
+            )
         targets = self.obs.index if cells is None else pd.Index(list(cells))
         if cells is not None:
             missing = targets.difference(self.obs.index)
@@ -695,7 +1223,7 @@ class LongData(MuData):
                 [pd.NA] * self.n_obs, index=self.obs.index, dtype="object",
             )
         existing = self.obs.loc[targets, sample_col]
-        conflict = existing.notna() & (existing != sample_name)
+        conflict = existing.notna() & (existing.astype(object) != sample_name)
         if conflict.any() and not overwrite:
             bad = list(existing[conflict].index[:3])
             raise ValueError(
@@ -704,7 +1232,11 @@ class LongData(MuData):
                 f"(e.g. {bad!r}); pass overwrite=True (or clear "
                 f"obs[{sample_col!r}]) to override."
             )
+        col = self.obs[sample_col]
+        if isinstance(col.dtype, pd.CategoricalDtype) and sample_name not in col.cat.categories:
+            self.obs[sample_col] = col.cat.add_categories([sample_name])
         self.obs.loc[targets, sample_col] = sample_name
+
 
 def _bam_row(sample_col: str, sample_name: str, path: str) -> pd.DataFrame:
     """One canonical ``uns["bams"]`` row as a 1-row DataFrame."""
@@ -715,34 +1247,25 @@ def _bam_row(sample_col: str, sample_name: str, path: str) -> pd.DataFrame:
 
 
 def _combine_bams(
-    tables: "list[pd.DataFrame | None]",
+    tables: list[pd.DataFrame | None],
 ) -> pd.DataFrame | None:
-    """Combine BAM tables, enforcing ``(sample_col, sample_name) → one path``.
-
-    The single integrity rule for ``uns["bams"]``, shared by every path
-    that grows the table:
-
-    - construction and :meth:`LongData.add_bam` pass
-      ``[existing_table, one_new_row]`` (the incremental case);
-    - :func:`lrdata.concat` passes the per-input tables (the batch case).
-
-    Rows with the same key **and** identical ``path`` are de-duplicated;
-    the same key with two different paths raises, reporting every
-    conflicting key at once. **Pure** — no input is mutated. Returns
-    ``None`` when every input is ``None`` / empty. Key order follows first
-    appearance, so an incremental add appends after the existing rows.
-
-    Raises
-    ------
-    ValueError
-        A ``(sample_col, sample_name)`` key maps to more than one path.
-    """
+    """Combine BAM tables, enforcing ``(sample_col, sample_name) -> one path``."""
     present = [t for t in tables if t is not None and len(t)]
     if not present:
         return None
     all_rows = pd.concat(present, ignore_index=True)
+    if all_rows[list(_REQUIRED_BAM_COLUMNS)].isna().any().any():
+        raise ValueError(
+            "bams contains missing (NA/None) values in required columns "
+            f"{list(_REQUIRED_BAM_COLUMNS)!r}."
+        )
+    for col in _REQUIRED_BAM_COLUMNS:
+        if (all_rows[col].astype(str).str.strip() == "").any():
+            raise ValueError(
+                f"bams contains blank/empty value(s) in required column {col!r}."
+            )
     grouped = all_rows.groupby(
-        ["sample_col", "sample_name"], as_index=False, sort=False,
+        ["sample_col", "sample_name"], as_index=False, sort=False, dropna=False,
     )["path"].agg(lambda paths: list(dict.fromkeys(paths)))
     bad = grouped[grouped["path"].apply(len) > 1]
     if not bad.empty:
@@ -762,13 +1285,7 @@ def _combine_bams(
 
 
 def _check_bams_table(bams, *, obs_columns) -> None:
-    """Validate a candidate BAM table against the named ``obs`` columns.
-
-    Pure function — does not touch any ``LongData`` instance. Used both
-    by :func:`_validate_bams` (validates ``ldata.uns["bams"]``) and by
-    the :attr:`LongData.bams` setter (validates a candidate before
-    assignment so a failure does not leak partial state).
-    """
+    """Validate a candidate BAM table against the named ``obs`` columns."""
     if not isinstance(bams, pd.DataFrame):
         raise TypeError(
             f"bams must be a pandas DataFrame, got {type(bams).__name__}."
@@ -779,6 +1296,16 @@ def _check_bams_table(bams, *, obs_columns) -> None:
             f"bams is missing required column(s) {missing_cols!r}. "
             f"Required: {list(_REQUIRED_BAM_COLUMNS)!r}."
         )
+    if bams[list(_REQUIRED_BAM_COLUMNS)].isna().any().any():
+        raise ValueError(
+            "bams contains missing (NA/None) values in required columns "
+            f"{list(_REQUIRED_BAM_COLUMNS)!r}."
+        )
+    for col in _REQUIRED_BAM_COLUMNS:
+        if (bams[col].astype(str).str.strip() == "").any():
+            raise ValueError(
+                f"bams contains blank/empty value(s) in required column {col!r}."
+            )
     keys = bams[["sample_col", "sample_name"]]
     dup_mask = keys.duplicated(keep=False)
     if dup_mask.any():
@@ -799,29 +1326,7 @@ def _check_bams_table(bams, *, obs_columns) -> None:
 
 
 def _validate_bams(ldata: "LongData") -> None:
-    """Validate ``ldata.uns["bams"]`` (no-op if absent).
-
-    Called from every entry point that introduces or mutates the BAM
-    table: constructor (BAM kwargs path or promoted with ``uns["bams"]``
-    already present), :attr:`bams` setter, :meth:`add_bam`,
-    :meth:`update_bam_path`, ``read_h5lr``/``read_zarr``, and
-    ``lrdata.concat``.
-
-    Validation rules:
-
-    - When present, ``uns["bams"]`` must be a ``pd.DataFrame``.
-    - Required columns: ``sample_col``, ``sample_name``, ``path``.
-    - ``(sample_col, sample_name)`` pairs must be unique.
-    - Every ``sample_col`` value named by ``uns["bams"]`` must exist on
-      ``obs.columns``.
-    - Rows in ``uns["bams"]`` need not match any current cell (views
-      and subsets keep the full table).
-    - Non-missing values in ``obs[sample_col]`` need not have a
-      matching row (partial provenance and mixed-input ``concat`` are
-      legal).
-    - BAM-consuming tools raise at use time when requested cells lack
-      matching rows.
-    """
+    """Validate ``ldata.uns["bams"]`` (no-op if absent)."""
     bams = ldata.uns.get("bams")
     if bams is None:
         return

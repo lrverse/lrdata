@@ -3,24 +3,103 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Iterable, Literal
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
+from ._tables import (
+    _CDS_SCHEMA,
+    _EXON_SCHEMA,
+    _TUPLE_COLS,
+    _UTR_SCHEMA,
+    _empty_df,
+    _group_intervals,
+    _junction_ids_by_coords,
+    _normalize_tuple_cols,
+)
 from .events import EVENT_TYPES
 
-_UTR_STRUCT_COLS: tuple[str, ...] = (
-    "tx_id", "side", "chrom", "start", "end",
-)
-
-#: Columns that define a feature's genomic identity. Shared ids must agree
-#: on them in :func:`merge_catalogs`; :meth:`TranscriptCatalog.annotate_*`
-#: refuses to overwrite them.
 _LOCUS_COLS: tuple[str, ...] = ("chrom", "start", "end", "strand")
 _TX_LOCUS_COLS: tuple[str, ...] = ("gene_id",) + _LOCUS_COLS
+_VALID_UTR_SIDES: frozenset[str] = frozenset({"5p", "3p"})
+
+
+class _RowIndex:
+    """Lazy O(result) row-position index for a single DataFrame key column.
+
+    Invalidated explicitly by the owning table's property setter (and by
+    DataFrame identity or length changes), avoiding reliance on pandas'
+    internal column-view caching (which breaks under Copy-on-Write / pandas 3).
+    """
+
+    __slots__ = ("_df_ref", "_n", "_order", "_starts", "_slot")
+
+    def __init__(self) -> None:
+        self._df_ref: pd.DataFrame | None = None
+        self._n: int = -1
+        self._order: np.ndarray = np.empty(0, dtype=np.int32)
+        self._starts: np.ndarray = np.zeros(1, dtype=np.int32)
+        self._slot: dict[Any, int] = {}
+
+    def invalidate(self) -> None:
+        self._df_ref = None
+        self._n = -1
+
+    def _ensure(self, df: pd.DataFrame, col: str) -> None:
+        n = len(df)
+        if df is self._df_ref and n == self._n:
+            return
+        if n == 0:
+            self._df_ref = df
+            self._n = 0
+            self._order = np.empty(0, dtype=np.int32)
+            self._starts = np.zeros(1, dtype=np.int32)
+            self._slot = {}
+            return
+        codes, uniques = pd.factorize(df[col]._values, sort=False)
+        valid = codes >= 0
+        if not valid.all():
+            pos_valid = np.flatnonzero(valid).astype(np.int32)
+            codes_v = codes[valid]
+            order = pos_valid[np.argsort(codes_v, kind="mergesort")]
+        else:
+            codes_v = codes
+            order = (
+                np.arange(n, dtype=np.int32)
+                if n <= 1 or (codes[1:] >= codes[:-1]).all()
+                else np.argsort(codes, kind="mergesort").astype(np.int32)
+            )
+        counts = np.bincount(codes_v, minlength=len(uniques))
+        starts = np.empty(len(uniques) + 1, dtype=np.int32)
+        starts[0] = 0
+        np.cumsum(counts, out=starts[1:])
+        self._df_ref = df
+        self._n = n
+        self._order = order
+        self._starts = starts
+        self._slot = {k: i for i, k in enumerate(uniques)}
+
+    def rows(self, df: pd.DataFrame, col: str, key: str) -> np.ndarray:
+        self._ensure(df, col)
+        i = self._slot.get(key)
+        if i is None:
+            return np.empty(0, dtype=np.int32)
+        return self._order[self._starts[i] : self._starts[i + 1]]
+
+    def rows_many(self, df: pd.DataFrame, col: str, keys: Iterable[str]) -> np.ndarray:
+        self._ensure(df, col)
+        slices = []
+        for k in keys:
+            i = self._slot.get(k)
+            if i is not None:
+                slices.append(self._order[self._starts[i] : self._starts[i + 1]])
+        if not slices:
+            return np.empty(0, dtype=np.int32)
+        return slices[0] if len(slices) == 1 else np.concatenate(slices)
 
 
 class TranscriptCatalog:
@@ -45,15 +124,6 @@ class TranscriptCatalog:
         transcript.
     events
         Optional table populated by :meth:`detect_events`.
-
-    Raises
-    ------
-    TypeError
-        ``tx2junctions`` is not a scipy.sparse matrix.
-    ValueError
-        ``tx2junctions`` shape inconsistent with the transcript /
-        junction tables, ``transcripts.gene_id`` references unknown
-        gene IDs, or ``exons.tx_id`` references unknown transcript IDs.
     """
 
     def __init__(
@@ -67,62 +137,279 @@ class TranscriptCatalog:
         cds: pd.DataFrame | None = None,
         utr: pd.DataFrame | None = None,
         events: pd.DataFrame | None = None,
+        _validate: bool = True,
     ) -> None:
-        self.genes = genes
-        self.transcripts = transcripts
-        self.exons = exons
-        self.junctions = junctions
-        self.tx2junctions = tx2junctions
-        self.cds = cds
-        self.utr = utr
-        self.events = events
-        self._validate()
+        self._tx2j_csc: sp.csc_matrix | None = None
+        self._exon_idx = _RowIndex()
+        self._cds_idx = _RowIndex()
+        self._utr_idx = _RowIndex()
+        self._tx_gene_idx = _RowIndex()
 
-    def _validate(self) -> None:
-        n_tx = len(self.transcripts)
-        n_jc = len(self.junctions)
-
-        if not sp.issparse(self.tx2junctions):
+        if not sp.issparse(tx2junctions):
             raise TypeError(
                 "tx2junctions must be a scipy.sparse matrix, got "
-                f"{type(self.tx2junctions).__name__}."
+                f"{type(tx2junctions).__name__}."
             )
-        if self.tx2junctions.shape != (n_tx, n_jc):
+        self._genes = genes
+        self._transcripts = transcripts
+        self._exons = exons
+        self._junctions = _normalize_tuple_cols(junctions, _TUPLE_COLS["junctions"])
+        self._tx2junctions = (
+            tx2junctions if isinstance(tx2junctions, sp.csr_matrix)
+            else sp.csr_matrix(tx2junctions)
+        )
+        self._cds = cds
+        self._utr = utr
+        self._events = (
+            None if events is None
+            else _normalize_tuple_cols(events, _TUPLE_COLS["events"])
+        )
+        if _validate:
+            self._validate()
+
+    @property
+    def genes(self) -> pd.DataFrame:
+        return self._genes
+
+    @genes.setter
+    def genes(self, value: pd.DataFrame) -> None:
+        self._check_df("genes", value)
+        self._check_unique_index("genes", value)
+        self._validate_gene_fk("transcripts", self._transcripts, value.index)
+        if self._events is not None and len(self._events):
+            self._validate_gene_fk("events", self._events, value.index)
+        self._genes = value
+
+    @property
+    def transcripts(self) -> pd.DataFrame:
+        return self._transcripts
+
+    @transcripts.setter
+    def transcripts(self, value: pd.DataFrame) -> None:
+        self._check_df("transcripts", value)
+        self._check_unique_index("transcripts", value)
+        if len(value) != self._tx2junctions.shape[0]:
             raise ValueError(
-                f"tx2junctions shape {self.tx2junctions.shape} does not "
+                f"transcripts length ({len(value)}) does not match "
+                f"tx2junctions rows ({self._tx2junctions.shape[0]})."
+            )
+        if "gene_id" not in value.columns:
+            raise ValueError("transcripts must have a 'gene_id' column.")
+        self._validate_gene_fk("transcripts", value, self._genes.index)
+        self._validate_tx_fk("exons", self._exons, tx_index=value.index)
+        self._validate_tx_fk("cds", self._cds, tx_index=value.index)
+        self._validate_tx_fk("utr", self._utr, tx_index=value.index)
+        self._transcripts = value
+        self._tx_gene_idx.invalidate()
+
+    @property
+    def exons(self) -> pd.DataFrame:
+        return self._exons
+
+    @exons.setter
+    def exons(self, value: pd.DataFrame) -> None:
+        self._check_df("exons", value)
+        self._validate_tx_fk("exons", value)
+        self._exons = value
+        self._exon_idx.invalidate()
+
+    @property
+    def junctions(self) -> pd.DataFrame:
+        return self._junctions
+
+    @junctions.setter
+    def junctions(self, value: pd.DataFrame) -> None:
+        self._check_df("junctions", value)
+        self._check_unique_index("junctions", value)
+        if len(value) != self._tx2junctions.shape[1]:
+            raise ValueError(
+                f"junctions length ({len(value)}) does not match "
+                f"tx2junctions columns ({self._tx2junctions.shape[1]})."
+            )
+        self._junctions = _normalize_tuple_cols(value, _TUPLE_COLS["junctions"])
+
+    @property
+    def cds(self) -> pd.DataFrame | None:
+        return self._cds
+
+    @cds.setter
+    def cds(self, value: pd.DataFrame | None) -> None:
+        if value is None:
+            self._cds = None
+            self._cds_idx.invalidate()
+            return
+        self._check_df("cds", value)
+        self._validate_tx_fk("cds", value)
+        self._cds = value
+        self._cds_idx.invalidate()
+
+    @property
+    def utr(self) -> pd.DataFrame | None:
+        return self._utr
+
+    @utr.setter
+    def utr(self, value: pd.DataFrame | None) -> None:
+        if value is None:
+            self._utr = None
+            self._utr_idx.invalidate()
+            return
+        self._check_df("utr", value)
+        self._validate_tx_fk("utr", value)
+        self._validate_utr_sides(value)
+        self._utr = value
+        self._utr_idx.invalidate()
+
+    @property
+    def events(self) -> pd.DataFrame | None:
+        return self._events
+
+    @events.setter
+    def events(self, value: pd.DataFrame | None) -> None:
+        if value is None:
+            self._events = None
+            return
+        self._check_df("events", value)
+        self._validate_events(value)
+        self._events = _normalize_tuple_cols(value, _TUPLE_COLS["events"])
+
+    @property
+    def tx2junctions(self) -> sp.csr_matrix:
+        return self._tx2junctions
+
+    @tx2junctions.setter
+    def tx2junctions(self, value: sp.spmatrix | sp.sparray) -> None:
+        if not sp.issparse(value):
+            raise TypeError(
+                "tx2junctions must be a scipy.sparse matrix, got "
+                f"{type(value).__name__}."
+            )
+        expected = (len(self._transcripts), len(self._junctions))
+        if value.shape != expected:
+            raise ValueError(
+                f"tx2junctions shape {value.shape} does not match "
+                f"(n_transcripts={expected[0]}, n_junctions={expected[1]})."
+            )
+        if not isinstance(value, sp.csr_matrix):
+            value = sp.csr_matrix(value)
+        self._tx2junctions = value
+        self._tx2j_csc = None
+
+    @staticmethod
+    def _check_df(name: str, value: Any) -> None:
+        if not isinstance(value, pd.DataFrame):
+            raise TypeError(
+                f"{name} must be a pandas DataFrame, got {type(value).__name__}."
+            )
+
+    @staticmethod
+    def _check_unique_index(name: str, df: pd.DataFrame) -> None:
+        if not df.index.is_unique:
+            dups = list(df.index[df.index.duplicated()].unique()[:3])
+            raise ValueError(
+                f"{name}.index must be unique (duplicate id(s): {dups!r})."
+            )
+
+    @staticmethod
+    def _validate_gene_fk(
+        tbl_name: str, tbl: pd.DataFrame, gene_index: pd.Index,
+    ) -> None:
+        if not len(tbl):
+            return
+        gids = tbl["gene_id"]
+        if gids.isna().any() or (gids.astype(str) == "").any():
+            raise ValueError(f"{tbl_name}['gene_id'] contains missing or blank gene IDs.")
+        uniq_g = pd.Index(pd.unique(gids))
+        bad_g = uniq_g[~uniq_g.isin(gene_index)]
+        if len(bad_g):
+            sample = sorted(bad_g, key=str)[:3]
+            raise ValueError(
+                f"{len(bad_g)} gene_id(s) in {tbl_name} not present in "
+                f"genes table (e.g. {sample!r})."
+            )
+
+    def _validate_tx_fk(
+        self,
+        tbl_name: str,
+        tbl: pd.DataFrame | None,
+        *,
+        tx_index: pd.Index | None = None,
+    ) -> None:
+        if tbl is None or not len(tbl):
+            return
+        if "tx_id" not in tbl.columns:
+            raise ValueError(f"{tbl_name} must have a 'tx_id' column.")
+        tids = tbl["tx_id"]
+        if tids.isna().any() or (tids.astype(str) == "").any():
+            raise ValueError(f"{tbl_name}['tx_id'] contains missing or blank transcript IDs.")
+        ref = self._transcripts.index if tx_index is None else tx_index
+        uniq = pd.Index(pd.unique(tids))
+        bad = uniq[~uniq.isin(ref)]
+        if len(bad):
+            sample = sorted(bad, key=str)[:3]
+            raise ValueError(
+                f"{len(bad)} tx_id(s) in {tbl_name} not present in "
+                f"transcripts table (e.g. {sample!r})."
+            )
+
+    @staticmethod
+    def _validate_utr_sides(utr: pd.DataFrame | None) -> None:
+        if utr is not None and len(utr) and "side" in utr.columns:
+            sides = set(pd.unique(utr["side"].dropna()))
+            invalid = sides - _VALID_UTR_SIDES
+            if invalid:
+                raise ValueError(
+                    f"utr['side'] contains invalid value(s) {sorted(invalid, key=str)!r}; "
+                    f"expected '5p' or '3p'."
+                )
+
+    def _validate_events(self, events: pd.DataFrame) -> None:
+        self._check_unique_index("events", events)
+        if not len(events):
+            return
+        missing_cols = [c for c in ("event_type", "gene_id") if c not in events.columns]
+        if missing_cols:
+            raise ValueError(
+                f"events is missing required column(s) {missing_cols!r}."
+            )
+        self._validate_gene_fk("events", events, self._genes.index)
+
+    def _validate(self) -> None:
+        for name, df in (
+            ("genes", self._genes),
+            ("transcripts", self._transcripts),
+            ("junctions", self._junctions),
+        ):
+            self._check_df(name, df)
+            self._check_unique_index(name, df)
+        self._check_df("exons", self._exons)
+        if self._cds is not None:
+            self._check_df("cds", self._cds)
+        if self._utr is not None:
+            self._check_df("utr", self._utr)
+        if self._events is not None:
+            self._check_df("events", self._events)
+            self._validate_events(self._events)
+
+        n_tx = len(self._transcripts)
+        n_jc = len(self._junctions)
+        if self._tx2junctions.shape != (n_tx, n_jc):
+            raise ValueError(
+                f"tx2junctions shape {self._tx2junctions.shape} does not "
                 f"match (n_transcripts={n_tx}, n_junctions={n_jc})."
             )
 
-        if "gene_id" not in self.transcripts.columns:
+        if "gene_id" not in self._transcripts.columns:
             raise ValueError("transcripts must have a 'gene_id' column.")
-        missing_genes = set(self.transcripts["gene_id"]) - set(self.genes.index)
-        if missing_genes:
-            sample = sorted(missing_genes)[:3]
-            raise ValueError(
-                f"{len(missing_genes)} gene_id(s) in transcripts not "
-                f"present in genes table (e.g. {sample!r})."
-            )
+        self._validate_gene_fk("transcripts", self._transcripts, self._genes.index)
 
-        if len(self.exons):
-            missing_tx = set(self.exons["tx_id"]) - set(self.transcripts.index)
-            if missing_tx:
-                sample = sorted(missing_tx)[:3]
-                raise ValueError(
-                    f"{len(missing_tx)} tx_id(s) in exons not present in "
-                    f"transcripts table (e.g. {sample!r})."
-                )
+        self._validate_tx_fk("exons", self._exons)
+        self._validate_tx_fk("cds", self._cds)
+        self._validate_tx_fk("utr", self._utr)
+        self._validate_utr_sides(self._utr)
 
     @classmethod
     def from_gtf(cls, path: str | Path) -> "TranscriptCatalog":
-        """Build a catalog from a GTF / GFF file (gzipped accepted).
-
-        Raises
-        ------
-        FileNotFoundError
-            ``path`` does not exist.
-        ValueError
-            The file is malformed or lacks required attributes.
-        """
+        """Build a catalog from a GTF / GFF3 file (gzipped accepted)."""
         from .gtf import parse_gtf
 
         tables = parse_gtf(path)
@@ -134,6 +421,7 @@ class TranscriptCatalog:
             tx2junctions=tables["tx2junctions"],
             cds=tables["cds"],
             utr=tables["utr"],
+            _validate=False,
         )
 
     def detect_events(
@@ -141,229 +429,194 @@ class TranscriptCatalog:
         types: Iterable[str] = EVENT_TYPES,
         *,
         min_transcripts_per_gene: int = 2,
+        include_transcripts: bool = False,
     ) -> pd.DataFrame:
-        """Detect local splicing events, as SUPPA2 defines them, and store them in :attr:`events`.
-
-        Use this for **quantitative / comparative** splicing analysis. Every
-        event carries inclusion vs exclusion junction sets — the inputs for a
-        PSI ("percent spliced in") calculation and differential-splicing
-        (ΔPSI) testing between conditions. The seven types (``SE``,
-        ``A5SS``, ``A3SS``, ``RI``, ``MX``, ``AF``, ``AL``) and the event ids
-        are those of SUPPA2 ``generateEvents`` with strict boundaries, and
-        the inclusion side is SUPPA2's first alternative, so ψ means what
-        SUPPA2's ψ means.
-
-        For the complementary *per-gene structural* view (how isoforms branch
-        and merge, which transcripts take which path), use
-        :meth:`build_splice_graph`.
-
-        Re-running overwrites the previous events table.
-        """
+        """Detect local splicing events (SUPPA2 definitions) and store on :attr:`events`."""
         from .events import detect_events as _detect
 
-        self.events = _detect(
+        self._events = _detect(
             self.transcripts,
             self.exons,
             self.junctions,
             types=types,
             min_transcripts_per_gene=min_transcripts_per_gene,
+            include_transcripts=include_transcripts,
         )
-        return self.events
+        return self._events
 
     def build_splice_graph(self, gene_id: str, *, include_termini: bool = True):
-        """Build one gene's splicing graph and find its alternative-splicing bubbles.
-
-        Use this for the **structure** of a single gene: how its isoforms
-        branch and merge, where the alternative regions ("bubbles") are, and
-        which transcripts take which variant. It returns a
-        :class:`~lrdata._core.splice_graph.SpliceGraph` of plain tables
-        (``sites``, ``edges``, ``tx_paths``, ``bubbles``). Bubbles follow the
-        ASTALAVISTA definition (Sammeth et al. 2008): each carries its AS
-        code, and ``type`` names the seven simple patterns (``SE``, ``A5SS``,
-        ``A3SS``, ``RI``, ``MX``, ``AFE``, ``ALE``) and calls the rest
-        ``COMPLEX``.
-
-        For event calls to quantify (PSI/ΔPSI, genome-wide, SUPPA2's ids),
-        use :meth:`detect_events` instead.
-
-        See :func:`lrdata._core.splice_graph.build_splice_graph`.
-        """
+        """Build one gene's splicing graph and find its ASTALAVISTA bubbles."""
         from .splice_graph import build_splice_graph as _impl
 
         return _impl(self, gene_id, include_termini=include_termini)
 
     def get_exons(self, tx_id: str) -> pd.DataFrame:
-        """All exons of a given transcript, ordered by ``exon_number``.
-
-        For many transcripts at once use :meth:`exons_of` — one scan
-        instead of one per call.
-        """
+        """All exons of a given transcript, ordered by ``exon_number``."""
         if tx_id not in self.transcripts.index:
             raise KeyError(f"{tx_id!r} not in transcripts.")
-        out = self.exons[self.exons["tx_id"] == tx_id]
-        if "exon_number" in out.columns:
-            out = out.sort_values("exon_number")
+        rows = self._exon_idx.rows(self.exons, "tx_id", tx_id)
+        out = self.exons.iloc[rows]
+        if "exon_number" in out.columns and len(out) > 1:
+            nums = out["exon_number"].to_numpy()
+            if (nums[1:] < nums[:-1]).any():
+                out = out.sort_values("exon_number")
         return out
 
     def get_cds(self, tx_id: str) -> pd.DataFrame:
-        """CDS regions of a transcript. Empty DataFrame if no CDS table."""
-        if self.cds is None:
-            return pd.DataFrame()
-        return self.cds[self.cds["tx_id"] == tx_id]
+        """CDS regions of a transcript (typed empty DataFrame if absent)."""
+        if tx_id not in self.transcripts.index:
+            raise KeyError(f"{tx_id!r} not in transcripts.")
+        if self._cds is None:
+            return _empty_df(_CDS_SCHEMA)
+        rows = self._cds_idx.rows(self._cds, "tx_id", tx_id)
+        return self._cds.iloc[rows] if len(rows) else _empty_df(_CDS_SCHEMA)
 
     def get_utr(
         self,
         tx_id: str,
         side: Literal["5p", "3p"] | None = None,
     ) -> pd.DataFrame:
-        """UTR regions of a transcript, optionally filtered by side.
+        """UTR regions of a transcript, optionally filtered by ``side``."""
+        if tx_id not in self.transcripts.index:
+            raise KeyError(f"{tx_id!r} not in transcripts.")
+        return self.utrs_of([tx_id], side=side)
 
-        When the catalog carries an explicit ``utr`` table it is used
-        directly. When it does not (e.g. a GTF that annotated CDS but no
-        ``UTR``/``five_prime_utr`` features), the UTRs are *derived* as
-        the exonic regions outside the CDS — ``exon ∖ cds`` — which is
-        the structural definition of a UTR (ggtranscript ``add_utr`` uses
-        the same ``GenomicRanges::setdiff(exons, cds)``). Derivation is a
-        property of the structure, so it belongs here in the catalog
-        rather than being re-computed by every figure that needs UTRs.
-
-        Returns an empty frame only when neither an explicit table nor a
-        CDS (needed to derive) is available.
-        """
-        if self.utr is not None:
-            out = self.utr[self.utr["tx_id"] == tx_id]
-        else:
-            out = self._derive_utr(tx_id)
-        if side is not None:
-            out = out[out["side"] == side]
-        return out
-
-    def _derive_utr(self, tx_id: str) -> pd.DataFrame:
-        """Derive UTR rows as ``exon ∖ cds`` for one transcript.
-
-        Empty when the transcript has no CDS (UTR is defined relative to
-        the CDS). Sides are assigned by strand: the piece upstream of the
-        CDS is the 5′ UTR, downstream is the 3′ UTR.
-
-        Raises
-        ------
-        ValueError
-            A CDS base falls outside the transcript's exons (an
-            exon/CDS inconsistency that would silently corrupt the
-            subtraction).
-        """
-        exons = self.get_exons(tx_id)
-        cds = self.get_cds(tx_id)
-        if exons.empty or cds.empty:
-            return pd.DataFrame(columns=list(_UTR_STRUCT_COLS))
-
-        exon_iv = list(
-            zip(exons["start"].astype(int), exons["end"].astype(int))
-        )
-        cds_iv = list(zip(cds["start"].astype(int), cds["end"].astype(int)))
-
-        # fail loud on exon/CDS inconsistency: every CDS base must be exonic
-        leftover = _subtract_inclusive(cds_iv, exon_iv)
-        if leftover:
-            raise ValueError(
-                f"_derive_utr: transcript {tx_id!r} has CDS bases outside "
-                f"its exons (e.g. {leftover[0]!r}); the exon/CDS annotation "
-                f"is inconsistent."
+    def utrs_of(
+        self,
+        tx_ids: Iterable[str],
+        side: Literal["5p", "3p"] | None = None,
+    ) -> pd.DataFrame:
+        """UTR rows for several transcripts in one pass (explicit or derived)."""
+        if side is not None and side not in _VALID_UTR_SIDES:
+            raise ValueError(f"utrs_of: side must be '5p', '3p', or None, got {side!r}.")
+        ids = list(dict.fromkeys(tx_ids))
+        missing = [t for t in ids if t not in self.transcripts.index]
+        if missing:
+            raise KeyError(
+                f"{len(missing)} tx_id(s) not in transcripts (e.g. {sorted(missing)[:3]!r})."
             )
+        if not ids:
+            return _empty_df(_UTR_SCHEMA)
+        if self._utr is not None:
+            rows = self._utr_idx.rows_many(self._utr, "tx_id", ids)
+            if not len(rows):
+                return _empty_df(_UTR_SCHEMA)
+            out = self._utr.iloc[rows]
+            if side is not None:
+                out = out[out["side"] == side]
+            return out if len(out) else _empty_df(_UTR_SCHEMA)
+        if self._cds is None or not len(self._cds):
+            return _empty_df(_UTR_SCHEMA)
 
-        utr_iv = _subtract_inclusive(exon_iv, cds_iv)
-        if not utr_iv:
-            return pd.DataFrame(columns=list(_UTR_STRUCT_COLS))
+        cds_rows = self._cds_idx.rows_many(self._cds, "tx_id", ids)
+        if not len(cds_rows):
+            return _empty_df(_UTR_SCHEMA)
+        cds_sub = self._cds.iloc[cds_rows]
+        coding_ids = list(dict.fromkeys(cds_sub["tx_id"].to_numpy()))
+        ex_rows = self._exon_idx.rows_many(self.exons, "tx_id", coding_ids)
+        ex_sub = self.exons.iloc[ex_rows]
+        ex_groups = _group_intervals(ex_sub)
+        cds_groups = _group_intervals(cds_sub)
+        has_chrom = "chrom" in self.transcripts.columns
 
-        cds_min = min(s for s, _ in cds_iv)
-        strand = str(exons["strand"].iloc[0])
-        chrom = exons["chrom"].iloc[0] if "chrom" in exons.columns else None
+        out_tx: list[str] = []
+        out_side: list[str] = []
+        out_chrom: list[str] = []
+        out_start: list[int] = []
+        out_end: list[int] = []
 
-        rows = []
-        for s, e in utr_iv:
-            upstream = e < cds_min  # entirely 5′-genomic of the CDS span
-            if strand == "-":
-                side = "3p" if upstream else "5p"
-            else:  # "+" (and treat unknown/"." as +)
-                side = "5p" if upstream else "3p"
-            rows.append(
-                {"tx_id": tx_id, "side": side, "chrom": chrom,
-                 "start": s, "end": e}
-            )
-        return pd.DataFrame(rows, columns=list(_UTR_STRUCT_COLS))
+        for tid in coding_ids:
+            exon_iv = ex_groups.get(tid)
+            cds_iv = cds_groups.get(tid)
+            if not exon_iv or not cds_iv:
+                continue
+            chrom = str(self.transcripts.at[tid, "chrom"]) if has_chrom else ""
+            strand = str(self.transcripts.at[tid, "strand"])
+            for s, e, u_side in _derive_utr_intervals(tid, exon_iv, cds_iv, strand):
+                if side is not None and u_side != side:
+                    continue
+                out_tx.append(tid)
+                out_side.append(u_side)
+                out_chrom.append(chrom)
+                out_start.append(s)
+                out_end.append(e)
+
+        if not out_tx:
+            return _empty_df(_UTR_SCHEMA)
+        return pd.DataFrame({
+            "tx_id": out_tx,
+            "side": out_side,
+            "chrom": out_chrom,
+            "start": np.asarray(out_start, dtype=np.int64),
+            "end": np.asarray(out_end, dtype=np.int64),
+        })
 
     def get_junctions(self, tx_id: str) -> list[str]:
-        """All junction IDs used by a given transcript."""
+        """All junction IDs used by a given transcript (O(degree))."""
         if tx_id not in self.transcripts.index:
             raise KeyError(f"{tx_id!r} not in transcripts.")
         idx = self.transcripts.index.get_loc(tx_id)
-        col_indices = self.tx2junctions[idx].nonzero()[1]
-        return list(self.junctions.index[col_indices])
+        m = self._tx2junctions
+        p0, p1 = int(m.indptr[idx]), int(m.indptr[idx + 1])
+        cols = m.indices[p0:p1]
+        data = m.data[p0:p1]
+        if not np.all(data):
+            cols = cols[data.astype(bool)]
+        return list(self.junctions.index[cols])
 
     def txs_containing(self, junction_id: str) -> list[str]:
-        """All transcript IDs that use a given junction."""
+        """All transcript IDs that use a given junction (O(degree) via lazy CSC)."""
         if junction_id not in self.junctions.index:
             raise KeyError(f"{junction_id!r} not in junctions.")
         idx = self.junctions.index.get_loc(junction_id)
-        row_indices = self.tx2junctions[:, idx].nonzero()[0]
-        return list(self.transcripts.index[row_indices])
+        if self._tx2j_csc is None:
+            self._tx2j_csc = self._tx2junctions.tocsc()
+        csc = self._tx2j_csc
+        p0, p1 = int(csc.indptr[idx]), int(csc.indptr[idx + 1])
+        rows = csc.indices[p0:p1]
+        data = csc.data[p0:p1]
+        if not np.all(data):
+            rows = rows[data.astype(bool)]
+        return list(self.transcripts.index[rows])
 
     def transcripts_of_gene(self, gene_id: str) -> list[str]:
         """All transcript IDs of a gene, in transcripts-table order."""
         if gene_id not in self.genes.index:
             raise KeyError(f"{gene_id!r} not in genes.")
-        mask = self.transcripts["gene_id"] == gene_id
-        return list(self.transcripts.index[mask])
+        rows = self._tx_gene_idx.rows(self.transcripts, "gene_id", gene_id)
+        return list(self.transcripts.index[rows])
 
     def exons_of(self, tx_ids: Iterable[str]) -> pd.DataFrame:
-        """Exon rows for several transcripts in one pass.
-
-        The batch counterpart of :meth:`get_exons` — one boolean scan
-        instead of one per transcript, which is what per-gene plotting
-        and coverage tools need. Rows are ordered by ``tx_id`` then
-        ``exon_number`` (when present). Unknown ids raise ``KeyError``.
-        """
-        ids = list(tx_ids)
-        missing = set(ids) - set(self.transcripts.index)
+        """Exon rows for several transcripts in one pass, ordered by ``tx_id``, ``exon_number``."""
+        ids = list(dict.fromkeys(tx_ids))
+        missing = [t for t in ids if t not in self.transcripts.index]
         if missing:
-            sample = sorted(missing)[:3]
             raise KeyError(
-                f"{len(missing)} tx_id(s) not in transcripts (e.g. {sample!r})."
+                f"{len(missing)} tx_id(s) not in transcripts (e.g. {sorted(missing)[:3]!r})."
             )
-        out = self.exons[self.exons["tx_id"].isin(ids)]
+        if not ids:
+            return _empty_df(_EXON_SCHEMA)
+        rows = self._exon_idx.rows_many(self.exons, "tx_id", ids)
+        out = self.exons.iloc[rows]
         sort_cols = [c for c in ("tx_id", "exon_number") if c in out.columns]
-        return out.sort_values(sort_cols, kind="stable")
+        if len(out) > 1 and sort_cols:
+            out = out.sort_values(sort_cols, kind="stable")
+        return out
 
     def junction_ids_by_coords(self) -> dict[tuple[str, int, int, str], str]:
-        """``(chrom, start, end, strand) → junction_id`` reverse index.
+        """``(chrom, start, end, strand) -> junction_id`` reverse index."""
+        return _junction_ids_by_coords(self.junctions)
 
-        A snapshot for batch reverse lookups (e.g. matching CIGAR-derived
-        introns back to catalog junctions); rebuild after mutating the
-        junctions table.
-        """
-        j = self.junctions
-        return {
-            (str(c), int(s), int(e), str(st)): str(jid)
-            for jid, c, s, e, st in zip(
-                j.index, j["chrom"], j["start"], j["end"], j["strand"],
-            )
-        }
+    def annotate_genes(self, columns: pd.DataFrame) -> None:
+        """Attach annotation columns to :attr:`genes`, aligned by ``gene_id``."""
+        self._annotate(self.genes, columns, _LOCUS_COLS, "genes")
 
     def annotate_transcripts(self, columns: pd.DataFrame) -> None:
-        """Attach annotation columns to :attr:`transcripts`, aligned by tx_id.
-
-        Each column of *columns* (indexed by ``tx_id``) is written onto the
-        transcripts table, reindexed to its full index — ids absent from
-        *columns* get NaN. Locus-identity columns (``gene_id`` / ``chrom``
-        / ``start`` / ``end`` / ``strand``) cannot be overwritten: an
-        annotation API must not be able to move a transcript. Unknown ids
-        in *columns* raise.
-        """
+        """Attach annotation columns to :attr:`transcripts`, aligned by ``tx_id``."""
         self._annotate(self.transcripts, columns, _TX_LOCUS_COLS, "transcripts")
 
     def annotate_junctions(self, columns: pd.DataFrame) -> None:
-        """Attach annotation columns to :attr:`junctions`, aligned by
-        junction_id — same contract as :meth:`annotate_transcripts`."""
+        """Attach annotation columns to :attr:`junctions`, aligned by ``junction_id``."""
         self._annotate(self.junctions, columns, _LOCUS_COLS, "junctions")
 
     @staticmethod
@@ -373,12 +626,15 @@ class TranscriptCatalog:
         locus_cols: tuple[str, ...],
         what: str,
     ) -> None:
+        if not columns.index.is_unique:
+            raise ValueError(f"annotate_{what}: columns.index must be unique.")
+        if not columns.columns.is_unique:
+            raise ValueError(f"annotate_{what}: column names must be unique.")
         bad = [c for c in columns.columns if c in locus_cols]
         if bad:
             raise ValueError(
                 f"annotate_{what}: column(s) {bad!r} define the {what} "
-                f"locus and cannot be overwritten through the annotation "
-                f"API."
+                f"locus and cannot be overwritten through the annotation API."
             )
         unknown = columns.index.difference(table.index)
         if len(unknown):
@@ -389,20 +645,203 @@ class TranscriptCatalog:
         for col in columns.columns:
             table[col] = columns[col].reindex(table.index)
 
-    def copy(self) -> "TranscriptCatalog":
-        """Return an independent deep copy.
+    def subset(
+        self,
+        *,
+        gene_ids: Iterable[str] | None = None,
+        tx_ids: Iterable[str] | None = None,
+    ) -> "TranscriptCatalog":
+        """Return a relationally consistent sub-catalog.
 
-        All seven DataFrames and the CSR matrix are deep-copied.
+        Provide ``gene_ids`` and/or ``tx_ids``; retained junctions are derived
+        from the retained transcripts. ``events`` are preserved (filtered to
+        retained genes) only when subsetting by ``gene_ids`` alone, since
+        dropping individual transcripts within a gene invalidates isoform-level
+        events (e.g., RI).
         """
+        if gene_ids is None and tx_ids is None:
+            raise ValueError("subset: pass at least one of gene_ids or tx_ids.")
+
+        tx_mask = np.ones(len(self.transcripts), dtype=bool)
+        g_set: set[str] | None = None
+        if gene_ids is not None:
+            g_list = list(gene_ids)
+            missing_g = [g for g in g_list if g not in self.genes.index]
+            if missing_g:
+                raise KeyError(
+                    f"subset: {len(missing_g)} gene_id(s) not in genes (e.g. {sorted(set(missing_g))[:3]!r})."
+                )
+            g_set = set(g_list)
+            tx_mask &= self.transcripts["gene_id"].isin(g_set).to_numpy()
+        if tx_ids is not None:
+            t_list = list(tx_ids)
+            missing_t = [t for t in t_list if t not in self.transcripts.index]
+            if missing_t:
+                raise KeyError(
+                    f"subset: {len(missing_t)} tx_id(s) not in transcripts (e.g. {sorted(set(missing_t))[:3]!r})."
+                )
+            tx_mask &= self.transcripts.index.isin(set(t_list))
+
+        kept_tx = self.transcripts.loc[tx_mask].copy()
+        kept_tx_idx = kept_tx.index
+
+        if g_set is not None and tx_ids is None:
+            kept_genes = self.genes.loc[self.genes.index.isin(g_set)].copy()
+        else:
+            ref_genes = set(kept_tx["gene_id"].to_numpy())
+            if g_set is not None:
+                ref_genes &= g_set
+            kept_genes = self.genes.loc[self.genes.index.isin(ref_genes)].copy()
+
+        sub_tx2j = self._tx2junctions[np.flatnonzero(tx_mask)]
+        j_mask = np.asarray(sub_tx2j.getnnz(axis=0)) > 0
+
+        kept_junc = self.junctions.loc[j_mask].copy()
+        if len(kept_junc) and "gene_ids_all" in kept_junc.columns:
+            g_keep_set = set(kept_genes.index)
+            new_all = [
+                tuple(g for g in tup if g in g_keep_set)
+                for tup in kept_junc["gene_ids_all"].to_numpy()
+            ]
+            kept_junc["gene_ids_all"] = new_all
+            if "gene_id" in kept_junc.columns:
+                orig_gid = kept_junc["gene_id"].to_numpy()
+                kept_junc["gene_id"] = [
+                    t[0] if t else (orig_gid[i] if orig_gid[i] in g_keep_set else "")
+                    for i, t in enumerate(new_all)
+                ]
+        sub_tx2j = sub_tx2j[:, np.flatnonzero(j_mask)].tocsr()
+        sub_tx2j.eliminate_zeros()
+
+        kept_exons = self.exons.iloc[
+            self._exon_idx.rows_many(self.exons, "tx_id", kept_tx_idx)
+        ].reset_index(drop=True)
+        kept_cds = (
+            None if self._cds is None
+            else self._cds.iloc[
+                self._cds_idx.rows_many(self._cds, "tx_id", kept_tx_idx)
+            ].reset_index(drop=True)
+        )
+        kept_utr = (
+            None if self._utr is None
+            else self._utr.iloc[
+                self._utr_idx.rows_many(self._utr, "tx_id", kept_tx_idx)
+            ].reset_index(drop=True)
+        )
+
+        kept_events: pd.DataFrame | None = None
+        if self._events is not None and tx_ids is None:
+            g_keep = set(kept_genes.index)
+            kept_events = self._events[self._events["gene_id"].isin(g_keep)].copy()
+
+        return type(self)(
+            genes=kept_genes,
+            transcripts=kept_tx,
+            exons=kept_exons,
+            junctions=kept_junc,
+            tx2junctions=sub_tx2j,
+            cds=kept_cds,
+            utr=kept_utr,
+            events=kept_events,
+        )
+
+    def rename_ids(
+        self,
+        *,
+        gene_map: Mapping[str, str] | Callable[[str], str] | None = None,
+        tx_map: Mapping[str, str] | Callable[[str], str] | None = None,
+    ) -> "TranscriptCatalog":
+        """Return a new catalog with ``gene_id`` and/or ``tx_id`` remapped consistently
+        across every table, foreign key, ``gene_ids_all``, and ``events.index``."""
+        g_fn = _make_mapper(gene_map)
+        t_fn = _make_mapper(tx_map)
+
+        genes = self.genes.copy()
+        transcripts = self.transcripts.copy()
+        exons = self.exons.copy()
+        junctions = self.junctions.copy()
+        cds = None if self._cds is None else self._cds.copy()
+        utr = None if self._utr is None else self._utr.copy()
+        events = None if self._events is None else self._events.copy()
+
+        if g_fn is not None:
+            new_g_idx = pd.Index([g_fn(str(x)) for x in genes.index], name=genes.index.name)
+            if not new_g_idx.is_unique:
+                dups = list(new_g_idx[new_g_idx.duplicated()].unique()[:3])
+                raise ValueError(
+                    f"rename_ids: gene_map produces duplicate gene_id(s) (e.g. {dups!r})."
+                )
+            genes.index = new_g_idx
+            transcripts["gene_id"] = _remap_series(transcripts["gene_id"], g_fn)
+            if "gene_id" in junctions.columns:
+                junctions["gene_id"] = _remap_series(junctions["gene_id"], g_fn)
+            if "gene_ids_all" in junctions.columns:
+                junctions["gene_ids_all"] = [
+                    tuple(dict.fromkeys(g_fn(str(g)) for g in tup))
+                    for tup in junctions["gene_ids_all"].to_numpy()
+                ]
+            if events is not None and len(events):
+                if "gene_id" in events.columns:
+                    events["gene_id"] = _remap_series(events["gene_id"], g_fn)
+                new_e_idx = pd.Index(
+                    [
+                        f"{g_fn(eid.split(';', 1)[0])};{eid.split(';', 1)[1]}"
+                        if ";" in eid else eid
+                        for eid in events.index.astype(str)
+                    ],
+                    name=events.index.name,
+                )
+                if not new_e_idx.is_unique:
+                    dups = list(new_e_idx[new_e_idx.duplicated()].unique()[:3])
+                    raise ValueError(
+                        f"rename_ids: gene_map produces duplicate event_id(s) (e.g. {dups!r})."
+                    )
+                events.index = new_e_idx
+
+        if t_fn is not None:
+            new_t_idx = pd.Index([t_fn(str(x)) for x in transcripts.index], name=transcripts.index.name)
+            if not new_t_idx.is_unique:
+                dups = list(new_t_idx[new_t_idx.duplicated()].unique()[:3])
+                raise ValueError(
+                    f"rename_ids: tx_map produces duplicate tx_id(s) (e.g. {dups!r})."
+                )
+            transcripts.index = new_t_idx
+            exons["tx_id"] = _remap_series(exons["tx_id"], t_fn)
+            if cds is not None:
+                cds["tx_id"] = _remap_series(cds["tx_id"], t_fn)
+            if utr is not None:
+                utr["tx_id"] = _remap_series(utr["tx_id"], t_fn)
+            if events is not None and len(events):
+                for col in ("inclusion_transcripts", "exclusion_transcripts"):
+                    if col in events.columns:
+                        events[col] = [
+                            tuple(sorted({t_fn(str(t)) for t in tup}))
+                            for tup in events[col].to_numpy()
+                        ]
+
+        return type(self)(
+            genes=genes,
+            transcripts=transcripts,
+            exons=exons,
+            junctions=junctions,
+            tx2junctions=self._tx2junctions.copy(),
+            cds=cds,
+            utr=utr,
+            events=events,
+        )
+
+    def copy(self) -> "TranscriptCatalog":
+        """Return an independent deep copy."""
         return type(self)(
             genes=self.genes.copy(deep=True),
             transcripts=self.transcripts.copy(deep=True),
             exons=self.exons.copy(deep=True),
             junctions=self.junctions.copy(deep=True),
-            tx2junctions=self.tx2junctions.copy(),
-            cds=None if self.cds is None else self.cds.copy(deep=True),
-            utr=None if self.utr is None else self.utr.copy(deep=True),
-            events=None if self.events is None else self.events.copy(deep=True),
+            tx2junctions=self._tx2junctions.copy(),
+            cds=None if self._cds is None else self._cds.copy(deep=True),
+            utr=None if self._utr is None else self._utr.copy(deep=True),
+            events=None if self._events is None else self._events.copy(deep=True),
+            _validate=False,
         )
 
     def __repr__(self) -> str:
@@ -412,26 +851,86 @@ class TranscriptCatalog:
             f"{len(self.transcripts):,} transcripts, "
             f"{len(self.junctions):,} junctions",
         ]
-        lines.append(f"  cds: {'present' if self.cds is not None else 'absent'}")
-        lines.append(f"  utr: {'present' if self.utr is not None else 'absent'}")
-        if self.events is None:
+        lines.append(f"  cds: {'present' if self._cds is not None else 'absent'}")
+        lines.append(f"  utr: {'present' if self._utr is not None else 'absent'}")
+        if self._events is None:
             lines.append("  events: absent")
         else:
-            lines.append(f"  events: detected ({len(self.events):,})")
+            lines.append(f"  events: detected ({len(self._events):,})")
         return "\n".join(lines)
+
+
+def _make_mapper(
+    mapping: Mapping[str, str] | Callable[[str], str] | None,
+) -> Callable[[str], str] | None:
+    if mapping is None:
+        return None
+    if callable(mapping):
+        return mapping
+    if isinstance(mapping, Mapping):
+        return lambda x: mapping.get(x, x)
+    raise TypeError(
+        f"rename_ids expects a Mapping or Callable, got {type(mapping).__name__}."
+    )
+
+
+def _remap_series(s: pd.Series, fn: Callable[[str], str]) -> pd.Series:
+    """Remap string IDs in a Series, preserving index and name."""
+    if not len(s):
+        return s.copy()
+    cache: dict[str, str] = {}
+    out = []
+    for x in s.to_numpy():
+        k = str(x)
+        v = cache.get(k)
+        if v is None:
+            v = fn(k)
+            cache[k] = v
+        out.append(v)
+    return pd.Series(out, index=s.index, name=s.name, dtype="object")
+
+
+def _derive_utr_intervals(
+    tx_id: str,
+    exon_iv: list[tuple[int, int]],
+    cds_iv: list[tuple[int, int]],
+    strand: str,
+) -> list[tuple[int, int, str]]:
+    """Derive ``(start, end, side)`` UTR pieces strictly outside ``[cds_min, cds_max]``."""
+    if strand not in ("+", "-"):
+        raise ValueError(
+            f"_derive_utr: transcript {tx_id!r} has strand {strand!r}, not '+' or '-'; "
+            f"cannot assign 5p/3p UTR sides."
+        )
+    leftover = _subtract_inclusive(cds_iv, exon_iv)
+    if leftover:
+        raise ValueError(
+            f"_derive_utr: transcript {tx_id!r} has CDS bases outside "
+            f"its exons (e.g. {leftover[0]!r}); the exon/CDS annotation "
+            f"is inconsistent."
+        )
+    utr_iv = _subtract_inclusive(exon_iv, cds_iv)
+    if not utr_iv:
+        return []
+    cds_min = min(s for s, _ in cds_iv)
+    cds_max = max(e for _, e in cds_iv)
+    out: list[tuple[int, int, str]] = []
+    for s, e in utr_iv:
+        if e < cds_min:
+            side = "3p" if strand == "-" else "5p"
+        elif s > cds_max:
+            side = "5p" if strand == "-" else "3p"
+        else:
+            continue
+        out.append((s, e, side))
+    return out
 
 
 def _subtract_inclusive(
     a: list[tuple[int, int]],
     b: list[tuple[int, int]],
 ) -> list[tuple[int, int]]:
-    """Interval set difference ``A ∖ B`` on 1-based **inclusive** intervals.
-
-    Returns the sub-intervals of ``A`` not covered by any interval of
-    ``B`` (the genomic-coordinate convention used throughout the catalog:
-    ``start``/``end`` inclusive). This is the integer-coordinate analogue
-    of ``GenomicRanges::setdiff`` used by ggtranscript ``add_utr``.
-    """
+    """Interval set difference ``A \\ B`` on 1-based **inclusive** intervals."""
     b_sorted = sorted((int(s), int(e)) for s, e in b)
     out: list[tuple[int, int]] = []
     for es, ee in sorted((int(s), int(e)) for s, e in a):
@@ -451,43 +950,31 @@ def _subtract_inclusive(
     return out
 
 
-def merge_catalogs(catalogs: "list[TranscriptCatalog]") -> "TranscriptCatalog":
+def merge_catalogs(catalogs: list[TranscriptCatalog]) -> TranscriptCatalog:
     """Union structural catalogs by feature id.
 
-    Returns a new catalog whose tables are the union of the inputs', keyed
-    by feature id (``gene_id`` / ``tx_id`` / ``junction_id``). A feature id
-    shared by more than one input must denote the same **locus**
-    (``chrom``/``start``/``end``/``strand`` — plus ``gene_id`` for
-    transcripts); annotation and derived columns take the first input's
-    value. ``tx2junctions`` is rebuilt over the merged transcript / junction
-    axes. Detected ``events`` are dropped (re-run :meth:`detect_events` on
-    the result).
-
-    This is the reconciliation step behind :func:`lrdata.concat`. It does
-    **not** normalise id conventions: inputs whose ids differ only in
-    representation (e.g. Ensembl version suffixes ``ENSMUST…``. vs
-    ``ENSMUST….1``) are treated as *disjoint* feature sets — harmonise ids
-    upstream first. When the inputs share no transcript id at all a warning
-    is emitted, since that usually signals such a mismatch.
-
-    Raises
-    ------
-    ValueError
-        Empty input, or a shared feature id denotes a different locus in
-        two inputs.
+    - Shared ``genes`` must match on ``(chrom, strand)`` and take the union
+      span ``[min(start), max(end)]`` (accommodating sample-specific novel
+      isoforms that extend gene boundaries).
+    - Shared ``transcripts`` and ``junctions`` must match on locus columns;
+      ``junctions["gene_ids_all"]`` takes the order-preserving union.
+    - Detected ``events`` are dropped (re-run :meth:`detect_events` on the
+      merged catalog).
     """
     cats = list(catalogs)
     if not cats:
         raise ValueError("merge_catalogs: no catalogs to merge.")
     if len(cats) == 1:
-        return cats[0].copy()
+        out = cats[0].copy()
+        out.events = None
+        return out
 
-    genes = _union_indexed(cats, "genes", _LOCUS_COLS)
+    genes = _union_genes(cats)
     transcripts = _union_indexed(cats, "transcripts", _TX_LOCUS_COLS)
-    junctions = _union_indexed(cats, "junctions", _LOCUS_COLS)
-    exons = _union_children(cats, "exons")
-    cds = _union_children(cats, "cds")
-    utr = _union_children(cats, "utr")
+    junctions = _union_junctions(cats)
+    exons = _union_children(cats, "exons", required=True)
+    cds = _union_children(cats, "cds", required=False)
+    utr = _union_children(cats, "utr", required=False)
     tx2junctions = _rebuild_tx2junctions(
         cats, transcripts.index, junctions.index,
     )
@@ -500,105 +987,184 @@ def merge_catalogs(catalogs: "list[TranscriptCatalog]") -> "TranscriptCatalog":
         tx2junctions=tx2junctions,
         cds=cds,
         utr=utr,
+        events=None,
     )
 
 
+def _check_locus_agreement(
+    first: pd.DataFrame,
+    rest: pd.DataFrame,
+    cols: list[str],
+    what: str,
+) -> None:
+    """Vectorized column-by-column locus check (zero Python string join)."""
+    if not len(rest) or not cols:
+        return
+    ref = first.loc[rest.index]
+    bad_mask = np.zeros(len(rest), dtype=bool)
+    for col in cols:
+        a = ref[col].to_numpy()
+        b = rest[col].to_numpy()
+        eq = (a == b) | (pd.isna(a) & pd.isna(b))
+        bad_mask |= ~eq
+    if bad_mask.any():
+        ids = list(pd.unique(rest.index[bad_mask])[:3])
+        raise ValueError(
+            f"merge_catalogs: {what} id(s) {ids!r} denote different loci "
+            f"across inputs (compared on {cols}); the same id must map to "
+            f"the same locus. Harmonise the source annotations before "
+            f"concatenating."
+        )
+
+
+def _union_genes(catalogs: list[TranscriptCatalog]) -> pd.DataFrame:
+    """Union ``genes``: require matching ``(chrom, strand)``, widen ``start``/``end``."""
+    combined = pd.concat([c.genes for c in catalogs])
+    dup_mask = combined.index.duplicated(keep="first")
+    first = combined.loc[~dup_mask].copy()
+    if dup_mask.any():
+        rest = combined.loc[dup_mask]
+        cols = [c for c in ("chrom", "strand") if c in combined.columns]
+        _check_locus_agreement(first, rest, cols, "genes")
+        if "start" in combined.columns and "end" in combined.columns:
+            min_start = combined["start"].groupby(level=0, sort=False).min()
+            max_end = combined["end"].groupby(level=0, sort=False).max()
+            first["start"] = min_start.reindex(first.index).to_numpy(dtype=np.int64)
+            first["end"] = max_end.reindex(first.index).to_numpy(dtype=np.int64)
+    return first
+
+
 def _union_indexed(
-    catalogs: "list[TranscriptCatalog]",
+    catalogs: list[TranscriptCatalog],
     attr: str,
     locus_cols: tuple[str, ...],
 ) -> pd.DataFrame:
-    """Union same-indexed catalog tables; the first input wins per id.
-
-    A feature id shared across inputs must agree on ``locus_cols`` (its
-    genomic identity); every other column takes the first input's value.
-    """
+    """Union same-indexed catalog tables (first-wins); validate locus agreement."""
     combined = pd.concat([getattr(c, attr) for c in catalogs])
-    dup = combined[combined.index.duplicated(keep=False)]
-    if len(dup):
-        cols = [c for c in locus_cols if c in dup.columns]
-        sig = dup[cols].astype(str).agg("|".join, axis=1)
-        counts = sig.groupby(level=0).nunique()
-        bad = counts[counts > 1]
-        if len(bad):
-            ids = list(bad.index[:3])
-            raise ValueError(
-                f"merge_catalogs: {attr} id(s) {ids!r} denote different loci "
-                f"across inputs (compared on {cols}); the same id must map to "
-                f"the same locus. Harmonise the source annotations before "
-                f"concatenating."
-            )
-    return combined[~combined.index.duplicated(keep="first")]
+    dup_mask = combined.index.duplicated(keep="first")
+    first = combined.loc[~dup_mask].copy()
+    if dup_mask.any():
+        rest = combined.loc[dup_mask]
+        cols = [c for c in locus_cols if c in combined.columns]
+        _check_locus_agreement(first, rest, cols, attr)
+    return first
+
+
+def _union_junctions(catalogs: list[TranscriptCatalog]) -> pd.DataFrame:
+    """Union ``junctions`` with order-preserving union on ``gene_ids_all``."""
+    combined = pd.concat([c.junctions for c in catalogs])
+    dup_mask = combined.index.duplicated(keep="first")
+    first = combined.loc[~dup_mask].copy()
+    if dup_mask.any():
+        rest = combined.loc[dup_mask]
+        cols = [c for c in _LOCUS_COLS if c in combined.columns]
+        _check_locus_agreement(first, rest, cols, "junctions")
+        if "gene_ids_all" in combined.columns:
+            pos_map = first.index.get_indexer(rest.index)
+            first_vals = list(first["gene_ids_all"].to_numpy())
+            rest_vals = rest["gene_ids_all"].to_numpy()
+            changed = False
+            for p, rv in zip(pos_map.tolist(), rest_vals):
+                fv = first_vals[p]
+                if rv != fv:
+                    merged = tuple(dict.fromkeys((*fv, *rv)))
+                    if merged != fv:
+                        first_vals[p] = merged
+                        changed = True
+            if changed:
+                first["gene_ids_all"] = first_vals
+    return first
 
 
 def _union_children(
-    catalogs: "list[TranscriptCatalog]", attr: str,
+    catalogs: list[TranscriptCatalog],
+    attr: str,
+    *,
+    required: bool,
 ) -> pd.DataFrame | None:
-    """Union long-form child tables (exons / cds / utr) by ``tx_id``, first-wins."""
-    seen: set = set()
+    """Union long-form child tables (exons / cds / utr) by first-wins per transcript."""
+    seen: set[str] = set()
     parts: list[pd.DataFrame] = []
     for c in catalogs:
+        tx_ids = c.transcripts.index
+        fresh_tx = tx_ids.difference(seen, sort=False) if seen else tx_ids
+        seen.update(tx_ids)
         df = getattr(c, attr)
-        if df is None:
+        if df is None or not len(df) or not len(fresh_tx):
             continue
-        fresh = df[~df["tx_id"].isin(seen)]
-        if len(fresh):
-            parts.append(fresh)
-        seen |= set(df["tx_id"])
+        if len(fresh_tx) == len(tx_ids):
+            parts.append(df)
+        else:
+            sub = df[df["tx_id"].isin(fresh_tx)]
+            if len(sub):
+                parts.append(sub)
     if not parts:
-        return None
+        return _empty_df(_EXON_SCHEMA) if required else None
     return pd.concat(parts, ignore_index=True)
 
 
 def _rebuild_tx2junctions(
-    catalogs: "list[TranscriptCatalog]",
+    catalogs: list[TranscriptCatalog],
     tx_index: pd.Index,
     junc_index: pd.Index,
 ) -> sp.csr_matrix:
-    """Rebuild the tx×junction incidence over the merged axes (first-wins per tx)."""
-    tpos = {t: i for i, t in enumerate(tx_index)}
-    jpos = {j: i for i, j in enumerate(junc_index)}
-    seen: set = set()
+    """Rebuild the tx x junction incidence over the merged axes (first-wins per tx)."""
+    seen: set[str] = set()
     rows: list[np.ndarray] = []
     cols: list[np.ndarray] = []
     for c in catalogs:
         tx_ids = c.transcripts.index
-        fresh = np.fromiter(
-            (t not in seen for t in tx_ids), dtype=bool, count=len(tx_ids),
-        )
+        fresh_mask = ~tx_ids.isin(seen) if seen else np.ones(len(tx_ids), dtype=bool)
         seen.update(tx_ids)
-        if not fresh.any():
+        if not fresh_mask.any():
             continue
-        idx = np.flatnonzero(fresh)
-        sub = c.tx2junctions.tocsr()[idx].tocoo()
-        row_map = np.fromiter(
-            (tpos[t] for t in tx_ids[idx]), dtype=np.int64, count=len(idx),
-        )
-        col_map = np.fromiter(
-            (jpos[j] for j in c.junctions.index),
-            dtype=np.int64, count=len(c.junctions.index),
-        )
-        rows.append(row_map[sub.row])
-        cols.append(col_map[sub.col])
-    r = np.concatenate(rows) if rows else np.empty(0, dtype=np.int64)
-    k = np.concatenate(cols) if cols else np.empty(0, dtype=np.int64)
-    return sp.csr_matrix(
-        (np.ones(len(r), dtype=bool), (r, k)),
+        m = c.tx2junctions
+        if not m.nnz:
+            continue
+        if not np.all(m.data):
+            m = m.copy()
+            m.eliminate_zeros()
+            if not m.nnz:
+                continue
+        coo = m.tocoo()
+        r = coo.row
+        k = coo.col
+        if not fresh_mask.all():
+            keep = fresh_mask[r]
+            r = r[keep]
+            k = k[keep]
+        if not len(r):
+            continue
+        tx_pos = tx_index.get_indexer(tx_ids)
+        j_pos = junc_index.get_indexer(c.junctions.index)
+        rows.append(tx_pos[r])
+        cols.append(j_pos[k])
+
+    if not rows:
+        return sp.csr_matrix((len(tx_index), len(junc_index)), dtype=bool)
+    all_r = np.concatenate(rows)
+    all_c = np.concatenate(cols)
+    out = sp.csr_matrix(
+        (np.ones(len(all_r), dtype=bool), (all_r, all_c)),
         shape=(len(tx_index), len(junc_index)),
+        dtype=bool,
     )
+    out.sum_duplicates()
+    out.data[:] = True
+    return out
 
 
-def _warn_if_no_shared_transcripts(
-    catalogs: "list[TranscriptCatalog]",
-) -> None:
-    """Warn when inputs share no transcript id (often an id-convention mismatch)."""
-    sets = [set(c.transcripts.index) for c in catalogs]
-    total = sum(len(s) for s in sets)
-    if total and len(set().union(*sets)) == total:
-        warnings.warn(
-            "merge_catalogs: the input catalogs share no transcript ids. If "
-            "these are the same annotation, verify the ids use a consistent "
-            "convention (e.g. strip Ensembl version suffixes) before "
-            "concatenating.",
-            stacklevel=2,
-        )
+def _warn_if_no_shared_transcripts(catalogs: list[TranscriptCatalog]) -> None:
+    """Warn if any input shares zero transcript IDs with the earlier ones."""
+    seen: set[str] = set(catalogs[0].transcripts.index)
+    for i, c in enumerate(catalogs[1:], start=1):
+        cur = set(c.transcripts.index)
+        if seen and cur and seen.isdisjoint(cur):
+            warnings.warn(
+                f"merge_catalogs: catalog #{i} and earlier catalog(s) share no "
+                f"transcript ids; if they use different id schemes (e.g. GENCODE "
+                f"versions vs stripped ids), harmonise them first.",
+                UserWarning,
+                stacklevel=3,
+            )
+        seen |= cur

@@ -22,7 +22,7 @@ It keeps every MuData slot and method and adds three things:
 Requires Python ≥ 3.11. Install from PyPI:
 
 ```bash
-pip install lrdata
+pip install lrdata-python
 ```
 
 Or install the latest development version from GitHub:

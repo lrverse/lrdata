@@ -1,4 +1,4 @@
-[![PyPI](https://img.shields.io/pypi/v/lrdata.svg)](https://pypi.org/project/lrdata/)
+[![PyPI](https://img.shields.io/pypi/v/lrdata-python.svg)](https://pypi.org/project/lrdata-python/)
 [![Tests](https://github.com/lrverse/lrdata/actions/workflows/tests.yml/badge.svg)](https://github.com/lrverse/lrdata/actions/workflows/tests.yml)
 [![Docs](https://readthedocs.org/projects/lrdata/badge/?version=latest)](https://lrdata.readthedocs.io/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/lrverse/lrdata/blob/main/LICENSE)
@@ -26,7 +26,7 @@ three things:
 Requires Python ≥ 3.11. Install from PyPI:
 
 ```bash
-pip install lrdata
+pip install lrdata-python
 ```
 
 Or install the latest development version from GitHub:

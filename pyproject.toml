@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "lrdata"
+name = "lrdata-python"
 dynamic = ["version"]
 description = "MuData-based data container for long-read single-cell transcriptomics"
 readme = "README.md"

@@ -19,18 +19,16 @@ It keeps every MuData slot and method and adds three things:
 
 ## Installation
 
-Install from GitHub (Python ≥ 3.11):
+Requires Python ≥ 3.11. Install from PyPI:
 
 ```bash
-pip install git+https://github.com/jefferyUstc/lrdata
+pip install lrdata
 ```
 
-or editable from a clone:
+Or install the latest development version from GitHub:
 
 ```bash
-git clone https://github.com/jefferyUstc/lrdata
-cd lrdata
-pip install -e .
+pip install git+https://github.com/lrverse/lrdata
 ```
 
 ## Quickstart

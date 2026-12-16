@@ -21,7 +21,7 @@ keywords = [
     "mudata",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
@@ -45,7 +45,7 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=7", "pytest-cov>=4"]
 doc = [
-    "mkdocs>=1.6",
+    "mkdocs>=1.6,<2",
     "mkdocs-material>=9.5",
     "mkdocstrings>=0.25",
     "mkdocstrings-python>=1.10",
@@ -55,7 +55,10 @@ doc = [
 ]
 
 [project.urls]
-Repository = "https://github.com/jefferyUstc/lrdata"
+Homepage = "https://github.com/lrverse/lrdata"
+Documentation = "https://lrdata.readthedocs.io/"
+Repository = "https://github.com/lrverse/lrdata"
+Issues = "https://github.com/lrverse/lrdata/issues"
 
 [tool.hatch.version]
 path = "src/lrdata/_version.py"

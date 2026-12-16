@@ -1,9 +1,12 @@
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jefferyUstc/lrdata/blob/main/LICENSE)
-[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/jefferyUstc/lrdata/blob/main/pyproject.toml)
+[![PyPI](https://img.shields.io/pypi/v/lrdata.svg)](https://pypi.org/project/lrdata/)
+[![Tests](https://github.com/lrverse/lrdata/actions/workflows/tests.yml/badge.svg)](https://github.com/lrverse/lrdata/actions/workflows/tests.yml)
+[![Docs](https://readthedocs.org/projects/lrdata/badge/?version=latest)](https://lrdata.readthedocs.io/)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/lrverse/lrdata/blob/main/LICENSE)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/lrverse/lrdata/blob/main/pyproject.toml)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/_static/img/lrdata_logo_dark.svg">
-  <img src="docs/_static/img/lrdata_logo.svg" align="right" width="280" alt="lrdata logo">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lrverse/lrdata/main/docs/_static/img/lrdata_logo_dark.svg">
+  <img src="https://raw.githubusercontent.com/lrverse/lrdata/main/docs/_static/img/lrdata_logo.svg" align="right" width="280" alt="lrdata logo">
 </picture>
 
 # lrdata — MuData for long-read single-cell transcriptomics
@@ -18,22 +21,18 @@ three things:
    junctions / events), stored outside `uns`.
 3. Optional **cell-to-BAM provenance** via `obs[sample_col]` + `uns["bams"]`.
 
-lrdata is the container only: it does no plotting and never reads a BAM.
-
 ## Installation
 
-`lrdata` is not on PyPI. Install it from GitHub (Python ≥ 3.11):
+Requires Python ≥ 3.11. Install from PyPI:
 
 ```bash
-pip install git+https://github.com/jefferyUstc/lrdata
+pip install lrdata
 ```
 
-or from a clone:
+Or install the latest development version from GitHub:
 
 ```bash
-git clone https://github.com/jefferyUstc/lrdata
-cd lrdata
-pip install -e .
+pip install git+https://github.com/lrverse/lrdata
 ```
 
 ## Quickstart
@@ -57,3 +56,7 @@ ldata.catalog = ld.TranscriptCatalog.from_gtf("annotation.gtf")
 ld.write_h5lr("sample_A.h5lr", ldata)
 ldata2 = ld.read_h5lr("sample_A.h5lr")
 ```
+
+## Documentation
+
+Full concept guides and API reference are available at [lrdata.readthedocs.io](https://lrdata.readthedocs.io/).

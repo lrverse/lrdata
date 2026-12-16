@@ -131,11 +131,16 @@ def build_splice_graph(
     bubble_rows = _find_bubbles(
         site_mask, tx_ids, is_start, edges, n, include_termini=include_termini,
     )
-    bubbles = (
-        pd.DataFrame(bubble_rows, columns=list(_BUBBLE_SCHEMA))
-        if bubble_rows
-        else _empty_df(_BUBBLE_SCHEMA)
-    )
+    if bubble_rows:
+        cols = list(zip(*bubble_rows))
+        bubbles = pd.DataFrame(
+            {
+                name: pd.Series(vals, dtype=dtype)
+                for (name, dtype), vals in zip(_BUBBLE_SCHEMA.items(), cols)
+            }
+        )
+    else:
+        bubbles = _empty_df(_BUBBLE_SCHEMA)
 
     if not include_termini:
         sites = sites.iloc[1:-1]

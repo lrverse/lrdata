@@ -28,6 +28,9 @@ _TX_LOCUS_COLS: tuple[str, ...] = ("gene_id",) + _LOCUS_COLS
 _VALID_UTR_SIDES: frozenset[str] = frozenset({"5p", "3p"})
 
 
+_PANDAS_MAJOR = int(pd.__version__.split(".", 1)[0])
+
+
 def _col_token(s: pd.Series) -> tuple[Any, ...] | None:
     """Immutable identity token for *s*'s backing buffer, or ``None`` if unsupported."""
     v = s._values
@@ -35,6 +38,8 @@ def _col_token(s: pd.Series) -> tuple[Any, ...] | None:
         a = v
     elif isinstance(v, pd.arrays.StringArray):
         a = v._ndarray
+    elif hasattr(v, "_pa_array"):
+        return ("arrow", id(v._pa_array), len(v), s.dtype)
     else:
         return None
     return (a.__array_interface__["data"][0], a.shape, a.strides, a.dtype)
@@ -103,7 +108,7 @@ class _RowIndex:
 
         s = df[col]
         tok = _col_token(s)
-        cow = getattr(pd.options.mode, "copy_on_write", True) is True
+        cow = _PANDAS_MAJOR >= 3 or getattr(pd.options.mode, "copy_on_write", True) is True
         if (
             df is self._df_ref
             and n == self._n
